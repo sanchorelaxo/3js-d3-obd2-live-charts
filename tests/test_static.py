@@ -1,0 +1,80 @@
+"""The dashboard's static contract.
+
+These are structure checks, not a render check: proving the terrain actually
+draws needs a browser, and that is the end-to-end task's job. What is worth
+pinning here is that the files ship, three.js is vendored (a car with no
+internet must still show terrain), and the modules keep the names the rest of
+the project refers to.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server.app import create_app
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+
+def read(relative):
+    return (STATIC / relative).read_text()
+
+
+def test_the_dashboard_entry_point_exists():
+    html = read("index.html")
+
+    assert "<canvas" in html
+    assert 'type="importmap"' in html
+    assert re.search(r'<script[^>]+type="module"', html)
+
+
+def test_three_js_is_vendored_rather_than_fetched_from_a_cdn():
+    files = [STATIC / "index.html", *sorted((STATIC / "js").rglob("*.js"))]
+
+    offenders = [
+        path.name
+        for path in files
+        if path.name != "three.module.js"
+        and re.search(r"(src|import\s+.*from\s*)=?\s*['\"]https?://", path.read_text())
+    ]
+
+    assert offenders == []
+
+
+def test_the_vendored_three_build_is_present_and_importable_by_name():
+    assert (STATIC / "js" / "vendor" / "three.module.js").stat().st_size > 500_000
+    assert (STATIC / "js" / "vendor" / "OrbitControls.js").stat().st_size > 10_000
+
+    html = read("index.html")
+    assert '"three"' in html
+    assert "vendor/three.module.js" in html
+
+
+def test_the_terrain_module_exports_the_documented_contract():
+    source = read("js/terrain.js")
+
+    assert re.search(r"export class TerrainVisualizer", source)
+    assert re.search(r"export function heightToColor", source)
+    assert "vertexColors" in source
+
+
+def test_the_scene_module_exports_the_dashboard():
+    source = read("js/dashboard.js")
+
+    assert re.search(r"export class Dashboard3D", source)
+    assert "PerspectiveCamera" in source
+    assert "WebGLRenderer" in source
+    assert "OrbitControls" in source
+
+
+@pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])
+def test_the_server_serves_the_dashboard_files(db, path):
+    app = create_app(db=db, static_dir=STATIC)
+
+    with TestClient(app) as client:
+        response = client.get(path)
+
+    assert response.status_code == 200
+    assert response.text.strip() != ""

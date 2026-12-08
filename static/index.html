@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OBD terrain</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --panel: rgba(8, 13, 22, 0.82);
+        --line: #1e2b44;
+        --text: #d7e3f5;
+        --muted: #7f92ad;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: #070b12; }
+      body {
+        font: 14px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+        color: var(--text);
+        overflow: hidden;
+      }
+      #scene { display: block; width: 100vw; height: 100vh; }
+      header {
+        position: fixed;
+        top: 16px;
+        left: 16px;
+        max-width: 420px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        backdrop-filter: blur(6px);
+      }
+      h1 {
+        margin: 0 0 2px;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+      p { margin: 0; color: var(--muted); font-size: 12px; }
+      #status {
+        display: inline-block;
+        margin-top: 6px;
+        padding: 2px 8px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #status[data-tone="ok"] { color: #7fe0a8; border-color: #245c3d; }
+      #status[data-tone="error"] { color: #ff8f8f; border-color: #5c2424; }
+      #status[data-tone="rec"] { color: #ff9a9a; border-color: #7a2b2b; }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./js/vendor/three.module.js",
+          "three/addons/controls/OrbitControls.js": "./js/vendor/OrbitControls.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <header>
+      <h1>OBD terrain</h1>
+      <p>one slice per recording &middot; drag to orbit, scroll to zoom</p>
+      <span id="status">loading...</span>
+    </header>
+    <canvas id="scene"></canvas>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

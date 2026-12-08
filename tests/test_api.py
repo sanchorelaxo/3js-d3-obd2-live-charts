@@ -12,25 +12,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from pymongo import MongoClient
 
 from server.app import create_app
-from server.schema import SAMPLES, SESSIONS, ensure_schema
-
-URI = "mongodb://127.0.0.1:27018"
-DB = "obd_dashboard_test_api"
-
-
-@pytest.fixture
-def db():
-    client = MongoClient(URI, serverSelectionTimeoutMS=3000, tz_aware=True)
-    database = client[DB]
-    client.drop_database(DB)
-    ensure_schema(database)
-    yield database
-    client.drop_database(DB)
-    client.close()
-
+from server.schema import SAMPLES, SESSIONS
 
 @pytest.fixture
 def client(db):

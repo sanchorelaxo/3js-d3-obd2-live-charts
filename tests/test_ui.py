@@ -104,6 +104,21 @@ def test_the_terrain_can_ask_for_a_redraw():
     assert "onInvalidate" in dashboard
 
 
+def test_both_renderers_stack_the_newest_session_in_front():
+    """One ordering rule, shared: neither renderer may sort slices on its own.
+
+    The nearest ribbon (three.js) and the bottom ridge (d3) must both be the
+    newest recording, with the oldest at the back. Sorting inside a renderer
+    is how the two views drifted apart before, so both must go through
+    sortNewestFirst and neither may sort by hand.
+    """
+    for name in ("terrain.js", "d3view.js"):
+        source = (STATIC / "js" / name).read_text()
+
+        assert "sortNewestFirst" in source, f"{name} must stack through sortNewestFirst"
+        assert not re.search(r"\.sort\(", source), f"{name} must not sort slices itself"
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_data_layer_behaviour_suite_passes():
     """DataManager is plain JS, so its tests run for real under node."""

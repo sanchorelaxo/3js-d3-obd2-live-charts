@@ -194,17 +194,21 @@ def test_a_rolling_axis_is_labelled_in_one_unit():
 
 def test_a_republished_slice_is_told_its_session_start_again():
     data = read("js/data.js")
-    terrain = read("js/terrain.js")
 
     # A slice dropped by the stack limit is rebuilt from scratch when the data
     # layer hands it over again, so the session start has to travel with the
-    # values: a rebuild without it comes back labelled "live" and with nothing
-    # for the newest-first layout to sort by. Both publish paths (the flush and
-    # the full republish) must carry it, and the renderer must pass it on to
-    # build() when it has to recreate the slice.
+    # values: a rebuild without it comes back labelled "live" and, because
+    # startedAtKey() sorts a startless slice as the newest, the cap that just
+    # republished every series ends up keeping the wrong ones. Both publish
+    # paths carry it, and BOTH renderers must declare it and pass it on to
+    # build() when they recreate the slice. Naming only terrain.js here is what
+    # let the d3 view drop the fourth argument unnoticed.
     assert re.search(r"terrain\.update\(id, this\.valuesFor\(id\), this\.timesFor\(id\), ", data)
-    assert re.search(r"update\(id, values, times = \[\], startedAt", terrain)
-    assert re.search(r"build\(\{ id, values, times, startedAt \}", terrain)
+
+    for renderer in ("js/terrain.js", "js/d3view.js"):
+        source = read(renderer)
+        assert re.search(r"update\(id, values, times = \[\], startedAt", source), renderer
+        assert re.search(r"build\(\{ id, values, times, startedAt \}", source), renderer
 
 
 @pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])

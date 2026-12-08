@@ -112,9 +112,14 @@ export class D3Visualizer {
     return this.slices.get(id);
   }
 
-  update(id, values, times) {
+  update(id, values, times = [], startedAt = null) {
     const slice = this.slices.get(id);
-    if (!slice) return this.build({ id, values, times });
+    // A slice the stack limit dropped is rebuilt here from nothing, so it needs
+    // the session start again: without it the band comes back labelled "live"
+    // and, worse, startedAtKey() sorts it as the newest, so the cap that just
+    // republished every series ends up keeping the wrong ones. This is the same
+    // contract terrain.js's update() honours.
+    if (!slice) return this.build({ id, values, times, startedAt });
     slice.values = values ? [...values] : [];
     if (times !== undefined) slice.times = times ? [...times] : [];
     // A live slice just grew, so the fitted domain may need to widen. It is

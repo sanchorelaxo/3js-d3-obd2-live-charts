@@ -10,6 +10,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { D3Visualizer } from '../static/js/d3view.js';
+
 import {
   BACK_OPACITY,
   FRONT_OPACITY,
@@ -596,6 +598,62 @@ describe('valueAtTime (the sample a moment sits at)', () => {
     assert.equal(valueAtTime([], [], 1000), null);
     assert.equal(valueAtTime([null, null], [1000, 2000], 1000), null);
     assert.equal(valueAtTime([10], [null], 1000), null);
+  });
+});
+
+describe('D3Visualizer.update (a republished slice is rebuilt, not dropped)', () => {
+  // The whole object cannot be constructed here (its constructor reaches for a
+  // DOM), but the method itself is real code and can be driven with a stand-in
+  // `this`. That matters because update() is the one place a slice the stack
+  // limit dropped gets recreated, and the session start has to survive that
+  // rebuild: the data layer hands over four arguments, and startedAtKey() sorts
+  // a startless slice as the newest, so a renderer that quietly takes only
+  // three gets the cap to keep the wrong sessions.
+  const stubSelf = () => ({
+    slices: new Map(),
+    built: [],
+    build(payload) {
+      this.built.push(payload);
+      return { rebuilt: payload.id };
+    },
+  });
+
+  it('accepts the four arguments the data layer sends, start and all', () => {
+    const self = stubSelf();
+    const existing = { id: 'drive', startedAt: 1700000000000, values: [1], times: [500] };
+    self.slices.set('drive', existing);
+    self._render = () => {};
+
+    const returned = D3Visualizer.prototype.update.call(self, 'drive', [10, 20], [1000, 2000], 1700000000000);
+
+    assert.equal(returned, existing);
+    assert.equal(self.built.length, 0, 'an existing slice is updated, not rebuilt');
+    assert.deepEqual(existing.values, [10, 20]);
+    assert.deepEqual(existing.times, [1000, 2000]);
+  });
+
+  it('forwards the start into build() when the slice has to be recreated', () => {
+    const self = stubSelf();
+
+    D3Visualizer.prototype.update.call(self, 'drive', [10, 20], [1000, 2000], 1700000000000);
+
+    assert.equal(self.built.length, 1);
+    assert.deepEqual(self.built[0], {
+      id: 'drive',
+      values: [10, 20],
+      times: [1000, 2000],
+      startedAt: 1700000000000,
+    });
+  });
+
+  it('still rebuilds without a start when there is none to give', () => {
+    const self = stubSelf();
+
+    D3Visualizer.prototype.update.call(self, 'live', [10], [1000]);
+
+    assert.equal(self.built.length, 1);
+    assert.equal(self.built[0].startedAt, null);
+    assert.equal(self.built[0].id, 'live');
   });
 });
 

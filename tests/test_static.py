@@ -167,6 +167,25 @@ def test_a_rolling_window_places_terrain_columns_by_time():
     assert not re.search(r"valueAtTime\(", terrain)
 
 
+def test_a_late_session_start_corrects_the_ribbon_it_belongs_to():
+    terrain = read("js/terrain.js")
+    d3 = read("js/d3view.js")
+    data = read("js/data.js")
+
+    # The page can open mid-drive, so a slice can be created from a sample frame
+    # before its start is known -- a sample frame carries no start. Both
+    # renderers have to take that start when it turns up (terrain relabels its
+    # sprite and re-sorts the stack, d3 labels from it at render time), and the
+    # data layer has to go and ask for it. Without this the ribbon keeps the
+    # 'live' label it was built with for the rest of the drive, and the slice
+    # sorts as the newest of all, so the stack cap drops the wrong sessions.
+    assert re.search(r"if \(startedAt && slice\.startedAt !== startedAt\)", terrain)
+    assert re.search(r"_relabel\(slice\)", terrain)
+    assert re.search(r"if \(startedAt && !slice\.startedAt\) slice\.startedAt = startedAt;", d3)
+    assert re.search(r"async _learnStart\(", data)
+    assert re.search(r"this\._learnStart\(id\)", data)
+
+
 def test_the_window_field_offers_the_range_the_clamp_enforces():
     data = read("js/data.js")
     html = read("index.html")

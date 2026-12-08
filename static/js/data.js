@@ -141,6 +141,9 @@ export class DataManager {
     this._dirty = new Set();
     this._pending = false;
     this._socket = null;
+    // Ids whose session start has already been asked for. One question per
+    // session, not one per sample frame.
+    this._startAsked = new Set();
   }
 
   // -- reads -------------------------------------------------------------
@@ -247,6 +250,13 @@ export class DataManager {
     if (!id) return;
 
     if (!this.series.has(id)) {
+      // A session first heard about on a sample frame -- the page was opened
+      // mid-drive, or another tab pressed record -- arrives with no start: a
+      // sample frame does not carry one, and only the active-session call and
+      // the session list do. A slice without it sorts as the newest of all (see
+      // startedAtKey) so the stack cap can drop a session that is really the
+      // oldest, and its ribbon stays labelled "live". Ask once, for this id.
+      this._learnStart(id);
       this.setRecording(id);
     }
     const series = this.series.get(id);
@@ -418,6 +428,36 @@ export class DataManager {
       known.startedAt = startedAt;
     }
     return this.series.get(id);
+  }
+
+  // Ask the API for a session's start, once per id, and republish the slice
+  // with it. Best effort throughout: a failed request, an offline link or a
+  // session the server no longer lists leaves the slice exactly as it was --
+  // unnamed, but still drawing the samples it has.
+  async _learnStart(id) {
+    if (this._startAsked.has(id)) return null;
+    this._startAsked.add(id);
+    let startedAt = null;
+    try {
+      const active = await this.api.getJSON('/api/sessions/active');
+      if (active && active.recording && active.id === id) {
+        startedAt = active.started_at ?? null;
+      } else {
+        // Not the session being recorded right now: it is one the list knows.
+        const sessions = await this.api.getJSON(`/api/sessions?limit=${this.maxStack}`);
+        startedAt = sessions?.find?.((session) => session.id === id)?.started_at ?? null;
+      }
+    } catch (error) {
+      return null;
+    }
+    if (!startedAt) return null;
+    // On the series, so every later republish carries it, and republished now:
+    // the renderers already hold this slice and only a republish can correct
+    // its label and its slot in the stack.
+    const series = this._remember(id, startedAt);
+    this._dirty.add(id);
+    this._scheduleFlush();
+    return series.startedAt;
   }
 
   async _load(id, key) {

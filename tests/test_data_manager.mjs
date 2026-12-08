@@ -135,6 +135,15 @@ function fakeApi({ sessions = SESSIONS, series = SERIES, active = { recording: f
   };
 }
 
+// Let the pending promise chain of an async path settle: a manager method that
+// fetches its answer and then republishes needs the microtasks and one turn of
+// the event loop to have run before the test looks at what it learned.
+function drain(turns = 4) {
+  return turns <= 0
+    ? Promise.resolve()
+    : new Promise((resolve) => setImmediate(() => resolve(drain(turns - 1))));
+}
+
 function makeManager(overrides = {}) {
   const terrain = overrides.terrain ?? fakeTerrain();
   const scheduled = [];
@@ -275,6 +284,77 @@ describe('DataManager live frames', () => {
     assert.deepEqual(terrain.built, [
       { id: 'live', startedAt: null, times: [], values: [], front: true },
     ]);
+  });
+
+  it('learns the start of a session it first hears about on a sample frame', async () => {
+    // The page can open mid-drive, or a second tab can be the one that pressed
+    // record: the first thing this manager hears about the running session is a
+    // sample frame, and a sample frame carries no start. Only the
+    // active-session call and the session list do. Left without one, the slice
+    // sorts as the newest of all -- startedAtKey(null) is +Infinity -- so the
+    // stack cap drops a session that is really the oldest, and its ribbon is
+    // labelled "live" for the rest of the drive.
+    const api = fakeApi({
+      active: { recording: true, id: 'live', started_at: '2026-12-07T13:00:00+00:00' },
+    });
+    const { manager, terrain, scheduled } = makeManager({ api });
+    const drawn = terrain.invalidations;
+
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: '2026-12-07T13:00:01+00:00', rpm: 900 });
+    assert.equal(terrain.built[0].startedAt, null, 'the frame itself carries no start');
+
+    await drain();
+
+    assert.equal(manager.series.get('live').startedAt, '2026-12-07T13:00:00+00:00');
+    scheduled.shift()();
+    assert.equal(terrain.updates.at(-1).startedAt, '2026-12-07T13:00:00+00:00');
+    assert.ok(terrain.invalidations > drawn, 'the corrected slice is redrawn');
+  });
+
+  it('asks the session list when the active session is a different one', async () => {
+    const api = fakeApi({
+      active: { recording: true, id: 'somebody-else', started_at: '2026-12-07T13:30:00+00:00' },
+      sessions: [
+        { id: 'live', started_at: '2026-12-07T11:00:00+00:00' },
+        { id: 'somebody-else', started_at: '2026-12-07T13:30:00+00:00' },
+      ],
+    });
+    const { manager } = makeManager({ api });
+
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: '2026-12-07T11:00:01+00:00', rpm: 800 });
+    await drain();
+
+    assert.equal(manager.series.get('live').startedAt, '2026-12-07T11:00:00+00:00');
+  });
+
+  it('asks once per session, however many frames arrive', async () => {
+    const api = fakeApi({
+      active: { recording: true, id: 'live', started_at: '2026-12-07T13:00:00+00:00' },
+    });
+    const { manager } = makeManager({ api });
+
+    for (const ts of ['t1', 't2', 't3', 't4']) {
+      manager.handleFrame({ type: 'sample', session_id: 'live', ts, rpm: 900 });
+    }
+    await drain();
+
+    assert.equal(api.calls.filter((url) => url === '/api/sessions/active').length, 1, api.calls.join(', '));
+  });
+
+  it('draws a session the server does not know about, just without a start', async () => {
+    // Nothing to learn: the session is not active and the list does not have it
+    // (a session from another server, a pruned id). The samples are still real,
+    // so the slice stays and draws -- it simply has no start to be labelled or
+    // sorted by, which is where it was before.
+    const api = fakeApi({ active: { recording: false, id: null }, sessions: [] });
+    const { manager, terrain, scheduled } = makeManager({ api });
+
+    manager.handleFrame({ type: 'sample', session_id: 'ghost', ts: 't1', rpm: 700 });
+    await drain();
+
+    assert.equal(manager.series.get('ghost').startedAt, null);
+    scheduled.shift()();
+    assert.deepEqual(terrain.updates.at(-1).values, [700]);
   });
 
   it('ignores samples when nothing is being recorded', () => {

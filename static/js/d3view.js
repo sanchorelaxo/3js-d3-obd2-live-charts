@@ -120,6 +120,12 @@ export class D3Visualizer {
     // republished every series ends up keeping the wrong ones. This is the same
     // contract terrain.js's update() honours.
     if (!slice) return this.build({ id, values, times, startedAt });
+    // A start that turns up after the slice was built -- the page opened
+    // mid-recording, so the first thing heard about the session was a sample
+    // frame with no start, and the API answered a moment later -- has to be
+    // taken, because the band is labelled from it at render time. A republish
+    // that carries no start never erases one already known.
+    if (startedAt && !slice.startedAt) slice.startedAt = startedAt;
     slice.values = values ? [...values] : [];
     if (times !== undefined) slice.times = times ? [...times] : [];
     // A live slice just grew, so the fitted domain may need to widen. It is

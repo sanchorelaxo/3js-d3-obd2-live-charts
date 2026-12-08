@@ -728,6 +728,34 @@ describe('D3Visualizer.update (a republished slice is rebuilt, not dropped)', ()
     assert.equal(self.built[0].startedAt, null);
     assert.equal(self.built[0].id, 'live');
   });
+
+  it('adopts a start that arrives after the slice was built', () => {
+    // The page opened mid-drive: the slice was created from a sample frame,
+    // which carries no start, and the start turns up a moment later from the
+    // API. d3 labels a band from slice.startedAt at render time, so the slice
+    // has to take the late start -- a slice that keeps the null it was born
+    // with stays labelled "live" and sorts as the newest forever.
+    const self = stubSelf();
+    const existing = { id: 'live', startedAt: null, values: [1], times: [500] };
+    self.slices.set('live', existing);
+    self._render = () => {};
+
+    D3Visualizer.prototype.update.call(self, 'live', [10, 20], [1000, 2000], 1700000000000);
+
+    assert.equal(existing.startedAt, 1700000000000);
+    assert.equal(self.built.length, 0);
+  });
+
+  it('keeps the start it already has when a republish carries none', () => {
+    const self = stubSelf();
+    const existing = { id: 'drive', startedAt: 1700000000000, values: [1], times: [500] };
+    self.slices.set('drive', existing);
+    self._render = () => {};
+
+    D3Visualizer.prototype.update.call(self, 'drive', [10], [1000], null);
+
+    assert.equal(existing.startedAt, 1700000000000, 'a null start must not erase a known one');
+  });
 });
 
 describe('valueSpan (the stretch of time a ribbon may cover)', () => {

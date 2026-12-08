@@ -161,9 +161,32 @@ export class TerrainVisualizer {
     if (!slice) return this.build({ id, values, times, startedAt });
     slice.values = [...values];
     slice.times = [...times];
+    // A start that turns up after the slice was built -- the page opened
+    // mid-recording, so the first thing heard about this session was a sample
+    // frame, and a sample frame carries no start -- replaces the label baked at
+    // build time ('live') and re-sorts the stack, which is laid out by start.
+    if (startedAt && slice.startedAt !== startedAt) {
+      slice.startedAt = startedAt;
+      this._relabel(slice);
+      this._layout();
+    }
     // A slice grew, so the fitted domain may have widened: refit and re-map.
     this._refresh();
     return slice;
+  }
+
+  // Rebuild a slice's label from its start. The text is drawn into a canvas at
+  // build time, so a start that arrives afterwards needs a new sprite rather
+  // than a text change; the old one goes with its texture.
+  _relabel(slice) {
+    const text = slice.startedAt ? new Date(slice.startedAt).toLocaleString() : 'live';
+    const label = makeLabel(text);
+    label.position.copy(slice.label.position);
+    this.group.remove(slice.label);
+    slice.label.material?.map?.dispose();
+    slice.label.material?.dispose();
+    this.group.add(label);
+    slice.label = label;
   }
 
   append(id, value, ts = null) {

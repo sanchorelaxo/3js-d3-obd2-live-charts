@@ -261,6 +261,59 @@ export function valueAtTime(values, times, at) {
   return list[before] + ratio * (list[after] - list[before]);
 }
 
+// valueAtTime, resolved for a whole ascending pass at once. A ribbon asks the
+// same question for every column -- ~97 of them, each frame a republish lands --
+// and a day-long slice makes each answer a scan of tens of thousands of
+// samples, which is milliseconds a column and the wrong shape for a frame. The
+// reader walks the series once, carrying the bracketing pair forward, so the
+// whole pass costs one scan. It answers exactly as valueAtTime does for any
+// moment: samples are filtered (a gap and a missing timestamp are not
+// readings), the nearest real sample beyond either end is held, and a moment
+// between two samples is read linearly between them.
+//
+// The one assumption is that the series ascends in time, which is how samples
+// are stored and appended. A caller that jumps backwards is still answered
+// correctly -- the cursor rewinds and re-walks -- but a series that does not
+// ascend in time is not what this is for; use valueAtTime there.
+export function valueReader(values, times) {
+  const list = values || [];
+  const stamps = times || [];
+  const count = Math.min(list.length, stamps.length);
+  const ts = [];
+  const vs = [];
+  for (let i = 0; i < count; i += 1) {
+    const value = list[i];
+    const t = stamps[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    if (typeof t !== 'number' || !Number.isFinite(t)) continue;
+    ts.push(t);
+    vs.push(value);
+  }
+
+  let cursor = 0;
+  let lastAt = -Infinity;
+  return (at) => {
+    if (!Number.isFinite(at)) return null;
+    if (at < lastAt) cursor = 0;
+    lastAt = at;
+    while (cursor < ts.length && ts[cursor] <= at) cursor += 1;
+
+    const before = cursor - 1;
+    let after = cursor;
+    // valueAtTime keeps the LAST sample at a repeated timestamp; walk to it so
+    // a doubled sample reads the same in both.
+    while (after + 1 < ts.length && ts[after + 1] === ts[after]) after += 1;
+
+    if (before < 0 && after >= ts.length) return null;
+    if (before < 0) return vs[after];
+    if (after >= ts.length) return vs[before];
+    const span = ts[after] - ts[before];
+    if (!(span > 0)) return vs[after];
+    const ratio = (at - ts[before]) / span;
+    return vs[before] + ratio * (vs[after] - vs[before]);
+  };
+}
+
 // Which unit a rolling axis is labelled in. The ticks are the window at 100,
 // 75, 50, 25 and 0 percent, so minutes are only usable when a quarter of the
 // window is a whole number of minutes too; otherwise the axis would read

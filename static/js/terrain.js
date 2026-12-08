@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { fitDomain } from './domain.js';
-import { axisFor, hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst, timeFraction, valueAtTime, valueSpan } from './d3project.js';
+import { axisFor, hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst, timeFraction, valueReader, valueSpan } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
@@ -265,23 +265,34 @@ export class TerrainVisualizer {
     const anchor = span ? span.last : (axis ? axis.end : 0);
     const rgb = { r: 0, g: 0, b: 0 };
 
-    for (let index = 0; index < position.count; index += 1) {
-      const column = index % columns;
-      const fraction = last > 0 ? column / last : 0;
-      let raw;
-      let where = fraction;
-      if (axis) {
+    // Resolve each column's reading and its x once, before touching a vertex.
+    // The plane is two rows of the same columns and the columns ascend through
+    // time, so one forward pass over the session answers every column and the
+    // second row comes free. Asking valueAtTime per vertex instead scans the
+    // whole slice for each of them: on a window holding a day of samples that
+    // was 210 ms for one ribbon, spent again on every republish.
+    const resolved = new Array(columns);
+    if (axis) {
+      const read = valueReader(slice.values, slice.times);
+      for (let column = 0; column < columns; column += 1) {
+        const fraction = last > 0 ? column / last : 0;
         // Spread the columns over the session's own span of *valued* time, then
         // place each where that moment sits on the band. A session with a single
         // sample (or none with a usable timestamp) has no span to spread over,
         // so its columns stack at its newest moment and the ribbon is the point
         // the session actually is.
         const at = spread ? span.first + fraction * (span.last - span.first) : anchor;
-        where = timeFraction(at, axis);
-        raw = valueAtTime(slice.values, slice.times, at);
-      } else {
-        raw = sampleValue(slice.values, column, columns);
+        resolved[column] = { where: timeFraction(at, axis), raw: read(at) };
       }
+    }
+
+    for (let index = 0; index < position.count; index += 1) {
+      // The plane is two rows of the same columns, so a column repeats: % keeps
+      // the second row reading what the first one already resolved.
+      const column = index % columns;
+      const cell = resolved[column];
+      const where = cell ? cell.where : (last > 0 ? column / last : 0);
+      const raw = cell ? cell.raw : sampleValue(slice.values, column, columns);
       const t = normalizeValue(raw, this._domain);
       position.setX(index, -halfWidth + where * this.width);
       position.setY(index, t * this.maxHeight);

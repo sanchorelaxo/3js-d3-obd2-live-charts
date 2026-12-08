@@ -36,6 +36,7 @@ import {
   timeFraction,
   trimToWindow,
   valueAtTime,
+  valueReader,
   valueSpan,
   windowStart,
   xPosition,
@@ -598,6 +599,78 @@ describe('valueAtTime (the sample a moment sits at)', () => {
     assert.equal(valueAtTime([], [], 1000), null);
     assert.equal(valueAtTime([null, null], [1000, 2000], 1000), null);
     assert.equal(valueAtTime([10], [null], 1000), null);
+  });
+});
+
+describe('valueReader (the same reading, resolved once per ribbon column)', () => {
+  // A ribbon asks the same question for every column, and the columns ascend
+  // through time. valueAtTime answers that with a full scan of the series, so a
+  // slice holding a day of samples costs a scan per column -- the wrong shape
+  // for a function called ~100 times a frame per ribbon. The reader resolves
+  // the whole ascending pass in one walk instead. It must not change a single
+  // number on screen: it has to answer exactly as valueAtTime does.
+  const series = [
+    { values: [10, null, 20, 30, null, 50], times: [0, 10, 10, 30, 40, 50] },
+    { values: [10, 20, 30], times: [0, 10, 20] },
+    { values: [42], times: [7] },
+    { values: [5, 6], times: [7, 7] },
+    { values: [null, null, null], times: [0, 1, 2] },
+    { values: [], times: [] },
+    { values: [1, 2, 3], times: [0, NaN, 20] },
+    { values: [10, 20, 30, 40], times: [0, 100, 100, 100] },
+  ];
+
+  it('agrees with valueAtTime at, between and beyond every sample', () => {
+    for (const { values, times } of series) {
+      const read = valueReader(values, times);
+      const moments = [-1000, 0, 5, 7, 10, 15, 30, 40, 45, 50, 51, 100, 1e6];
+      for (const at of moments) {
+        assert.deepEqual(
+          read(at),
+          valueAtTime(values, times, at),
+          `at ${at} over ${JSON.stringify(times)}`,
+        );
+      }
+    }
+  });
+
+  it('is reusable across moments in any order', () => {
+    // The columns ascend, but a caller that jumps backwards must still get the
+    // right answer: the reader rewinds rather than carrying a stale cursor.
+    const { values, times } = series[0];
+    const read = valueReader(values, times);
+    const descending = [50, 45, 30, 15, 5, 0, -1000];
+    for (const at of descending) {
+      assert.deepEqual(read(at), valueAtTime(values, times, at), `descending at ${at}`);
+    }
+    for (const at of [0, 50, 30, 10, 51]) {
+      assert.deepEqual(read(at), valueAtTime(values, times, at), `mixed at ${at}`);
+    }
+  });
+
+  it('reads null where valueAtTime does', () => {
+    assert.equal(valueReader([], [])(0), null);
+    assert.equal(valueReader([null, null], [0, 1])(0), null);
+    assert.equal(valueReader([10], [0])(NaN), null);
+    assert.equal(valueReader([10], [0])(Infinity), null);
+  });
+
+  it('holds the same agreement over a day of samples and 97 columns', () => {
+    // The size that made the scan hurt: every column of a MAX_WINDOW_SECONDS
+    // ribbon, checked against the reference reading.
+    const n = 86400;
+    const times = new Array(n);
+    const values = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      times[i] = i * 1000;
+      values[i] = i % 7 === 0 ? null : 2000 + 1500 * Math.sin(i / 900);
+    }
+    const read = valueReader(values, times);
+    const columns = 97;
+    for (let c = 0; c < columns; c += 1) {
+      const at = (c / (columns - 1)) * (n - 1) * 1000;
+      assert.deepEqual(read(at), valueAtTime(values, times, at), `column ${c}`);
+    }
   });
 });
 

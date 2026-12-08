@@ -157,9 +157,14 @@ def test_a_rolling_window_places_terrain_columns_by_time():
     # only its own part of the band, in both views.
     assert re.search(r"export function timeFraction", project)
     assert re.search(r"export function valueAtTime", project)
+    assert re.search(r"export function valueReader", project)
     assert re.search(r"axisFor\(", terrain)
     assert re.search(r"setWindow\(", terrain)
-    assert re.search(r"valueAtTime\(", terrain)
+    # The ribbon reads its columns through the reader, which answers a whole
+    # ascending pass in one walk. The per-vertex scan it replaced is the shape
+    # that cost 210 ms for a single day-long ribbon, so it must not come back.
+    assert re.search(r"valueReader\(", terrain)
+    assert not re.search(r"valueAtTime\(", terrain)
 
 
 def test_the_window_field_offers_the_range_the_clamp_enforces():

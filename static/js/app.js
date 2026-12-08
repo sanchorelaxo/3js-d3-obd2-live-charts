@@ -43,6 +43,14 @@ function applyRenderMode(mode) {
 const renderMode = readRenderMode();
 rendererSelect.value = renderMode;
 
+// The HUD hint is renderer-specific: orbit/scroll only applies to three.js.
+const hintEl = document.getElementById('hint');
+if (hintEl) {
+  hintEl.innerHTML = renderMode === 'd3'
+    ? 'one ridge per recording &middot; signal value along the x axis'
+    : 'one slice per recording &middot; drag to orbit, scroll to zoom';
+}
+
 // The renderer behind the flag: three.js owns the canvas, D3 owns its own SVG
 // container. Both expose the same terrain surface DataManager drives.
 let terrain;
@@ -68,6 +76,10 @@ function setStatus(text, tone) {
 
 function applyStatus(state) {
   if (!manager) return;
+
+  // Tell the D3 renderer which recording is open so it can tag it "live"; the
+  // three.js terrain has no such hook and is left alone.
+  if (typeof terrain.setLive === 'function') terrain.setLive(manager.recordingId);
 
   const recording = manager.recordingId !== null;
   recordButton.textContent = recording ? 'stop recording' : 'record';

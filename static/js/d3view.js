@@ -1,33 +1,33 @@
 // d3view.js: the D3 (SVG) renderer behind the ?render=d3 flag.
 //
-// This is the drop-in sibling of dashboard.js's TerrainVisualizer: it exposes
-// the same surface DataManager already drives -- build/update/trim/setRange/
-// invalidate -- and app.js picks one or the other from the renderer flag. The
-// look borrows the "D3 Real-time Time Series Chart" pen (dark background, thin
-// axes with inner gridlines, a thin white series line, cyan/yellow trailing
-// averages, small delta bars), but instead of one flat series every recorded
-// session is its own layer stacked back-to-front in an oblique/isometric
-// projection, exactly like the three.js terrain stacks sessions along Z.
+// A ridgeline / joyplot: one filled ridge per recorded session, where x is the
+// signal value in its own units (rpm, km/h, %), y is a kernel density estimate
+// over that session's samples, and the rows are stacked with overlap so each
+// ridge's peak intrudes into the row above. This replaces the old oblique
+// fake-3D stack of polygons, which read as mud.
 //
-// Color and height are shared with three.js: heightToColor comes from
-// terrain.js and setRange drives the same min/max normalisation, so a signal
-// value renders at the same proportional height and the same blue-to-red color
-// in both views.
+// It is the drop-in sibling of dashboard.js's TerrainVisualizer: the same
+// surface DataManager drives (build/update/trim/setRange/invalidate), and
+// app.js picks one or the other from the ?render= flag. Fill color comes from
+// the session's mean value through the shared heightToColor ramp, so a drive
+// maps to the same blue-to-red color family in both renderers.
 //
 // d3 is loaded as a global (a plain vendored <script> in index.html), so this
 // module has no ESM import of it and tests/test_d3view.mjs can load the pure
-// math in d3project.js without touching the DOM or three.js.
+// math in d3project.js without touching the DOM or three.js. The density
+// estimate, the row layout and the label formatting all live in d3project.js.
 
-import { heightToColor } from './terrain.js';
 import {
-  MAX_HEIGHT,
-  TRAILING_LONG,
-  TRAILING_SHORT,
-  heightForValue,
-  labelFor,
-  layerTransform,
-  movingAverage,
-  projectPoint,
+  GRID_POINTS,
+  OVERLAP,
+  bandwidthFor,
+  densityGrid,
+  disambiguateLabels,
+  estimateDensity,
+  meanColor,
+  ridgeLayout,
+  sessionLabel,
+  sortNewestFirst,
 } from './d3project.js';
 
 const d3 = globalThis.d3;
@@ -36,47 +36,25 @@ const BG = '#070b12';
 const AXIS = '#1b2942';
 const GRID = '#121a29';
 const TEXT = '#7f92ad';
-const SERIES = '#e8f0fb';
+const EDGE = '#e8f0fb'; // thin bright top edge of each filled ridge
+const BASELINE = '#142230'; // faint per-row baseline
 const LABEL = '#cfe3ff';
-const AVG_LONG = '#29d5e8'; // cyan, 50-sample
-const AVG_SHORT = '#f0d24a'; // yellow, 25-sample
-const TEXT_LABEL = '#8aa2c0';
-const FRONT_SWATCH = '#e8f0fb';
-const SWATCH = '#3a5878';
+const LABEL_MUTED = '#8aa2c0';
+const RIDGE_OPACITY = 0.85;
 
-function rgb(t) {
-  const c = heightToColor(t);
+function rgb(c) {
   return `rgb(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)})`;
-}
-
-// One gradient per layer so its blue-to-red band tracks that layer's own
-// baseline and foreshortened top, using the same heightToColor as three.js.
-function makeGradient(defs, id, yTop, yBottom) {
-  const grad = defs.append('linearGradient')
-    .attr('id', id)
-    .attr('gradientUnits', 'userSpaceOnUse')
-    .attr('x1', 0)
-    .attr('x2', 0)
-    .attr('y1', yBottom)
-    .attr('y2', yTop);
-  const stops = 9;
-  for (let k = 0; k < stops; k += 1) {
-    grad.append('stop')
-      .attr('offset', k / (stops - 1))
-      .attr('stop-color', rgb(k / (stops - 1)));
-  }
-  return grad;
 }
 
 export class D3Visualizer {
   constructor(container, options = {}) {
     this.container = container;
-    this.margin = { top: 16, right: 20, bottom: 26, left: 52 };
+    // Left margin is wide enough for a "HH:MM 60 live #2" label at 11px mono.
+    this.margin = { top: 16, right: 20, bottom: 26, left: 104 };
     this.range = options.range ?? { min: 0, max: 1 };
-    this.maxHeight = options.maxHeight ?? MAX_HEIGHT;
-    // id -> { id, startedAt, values: number[], gradId, group }
+    // id -> { id, startedAt, values: number[] }
     this.slices = new Map();
-    this.order = []; // ids, newest first
+    this.liveId = null;
     this._svg = null;
     this._build();
     this._onResize = () => this._render();
@@ -84,8 +62,8 @@ export class D3Visualizer {
   }
 
   // The same hook TerrainVisualizer exposes so app.js and DataManager do not
-  // special-case the renderer. D3 draws synchronously; invalidate() just
-  // forwards the request for a repaint.
+  // special-case the renderer. D3 draws synchronously in build/update/trim/
+  // setRange, so invalidate() just forwards the repaint request (a no-op here).
   invalidate() {
     if (typeof this.onInvalidate === 'function') this.onInvalidate();
   }
@@ -99,20 +77,11 @@ export class D3Visualizer {
     }
   }
 
-  // newest first; slot 0 is nearest the viewer
-  build({ id, startedAt, values = [] }, { front = true } = {}) {
+  build({ id, startedAt, values = [] }) {
     if (this.slices.has(id)) return this.update(id, values);
-    const slice = {
-      id,
-      startedAt,
-      values: values ? [...values] : [],
-      gradId: `grad-${id}`,
-    };
-    this.slices.set(id, slice);
-    if (front) this.order.unshift(id);
-    else this.order.push(id);
+    this.slices.set(id, { id, startedAt, values: values ? [...values] : [] });
     this._render();
-    return slice;
+    return this.slices.get(id);
   }
 
   update(id, values) {
@@ -126,32 +95,49 @@ export class D3Visualizer {
   remove(id) {
     if (!this.slices.has(id)) return false;
     this.slices.delete(id);
-    this.order = this.order.filter((candidate) => candidate !== id);
     this._render();
     return true;
   }
 
+  // Drop the oldest sessions (smallest start time, i.e. the top rows) until the
+  // stack fits. A missing start time is the open recording, so it is newest and
+  // is never the first to go.
   trim(max) {
+    const limit = Math.max(1, Math.floor(Number(max) || 0));
     let dropped = 0;
-    while (max > 0 && this.order.length > max) {
-      const oldest = this.order[this.order.length - 1];
-      this.remove(oldest);
+    while (this.slices.size > limit) {
+      const rows = sortNewestFirst([...this.slices.values()]);
+      const oldest = rows[rows.length - 1];
+      if (!oldest) break;
+      this.remove(oldest.id);
       dropped += 1;
     }
     return dropped;
   }
 
+  // The recording the DataManager currently has open; drives the "live" label.
+  setLive(id) {
+    this.liveId = id ?? null;
+    this._render();
+  }
+
   clear() {
-    for (const id of [...this.order]) this.remove(id);
+    this.slices.clear();
+    this._render();
   }
 
   get layerCount() {
-    return this.order.length;
+    return this.slices.size;
   }
 
   // How many DOM nodes the current chart has, for the browser check to eyeball.
   get nodeCount() {
     return this._svg ? this._svg.node().querySelectorAll('*').length : 0;
+  }
+
+  // How many filled ridges are currently drawn (one per session).
+  get ridgeCount() {
+    return this._svg ? this._svg.node().querySelectorAll('.ridge-area').length : 0;
   }
 
   // -- rendering ----------------------------------------------------------
@@ -160,11 +146,11 @@ export class D3Visualizer {
     this._svg = d3.select(this.container).append('svg')
       .attr('class', 'd3view')
       .attr('role', 'img')
-      .attr('aria-label', 'OBD sessions stacked as a D3 time-series chart');
-    this._defs = this._svg.append('defs');
+      .attr('aria-label', 'OBD sessions as a ridgeline density plot');
     this._grid = this._svg.append('g').attr('class', 'grid');
-    this._layers = this._svg.append('g').attr('class', 'layers');
+    this._ridges = this._svg.append('g').attr('class', 'ridges');
     this._axes = this._svg.append('g').attr('class', 'axes');
+    this._labels = this._svg.append('g').attr('class', 'labels');
     this._hint = this._svg.append('text').attr('class', 'hint');
     this._render();
   }
@@ -180,10 +166,25 @@ export class D3Visualizer {
     };
   }
 
-  // The oblique transform for a slot. The front baseline sits at the bottom of
-  // the plot area (innerH); older layers step up-and-right and foreshorten.
-  _transform(slot) {
-    return layerTransform(slot, 0, this.innerH);
+  _rangeKey() {
+    return `${this.range.min}:${this.range.max}`;
+  }
+
+  // The density (and mean/color) for one slice, cached so a live update only
+  // recomputes the slice whose values changed; a range/domain change (signal
+  // switch) invalidates every slice at once.
+  _density(slice, grid, bandwidth, rangeKey) {
+    if (
+      slice._cache
+      && slice._cache.for === slice.values
+      && slice._cache.key === rangeKey
+    ) {
+      return slice._cache;
+    }
+    const points = estimateDensity(slice.values, grid, bandwidth);
+    const color = rgb(meanColor(slice.values, this.range));
+    slice._cache = { for: slice.values, key: rangeKey, points, color };
+    return slice._cache;
   }
 
   _render() {
@@ -192,37 +193,146 @@ export class D3Visualizer {
     this.innerH = innerH;
     this._svg.attr('width', width).attr('height', height);
 
-    this._defs.selectAll('*').remove();
     this._grid.selectAll('*').remove();
-    this._layers.selectAll('*').remove();
+    this._ridges.selectAll('*').remove();
     this._axes.selectAll('*').remove();
+    this._labels.selectAll('*').remove();
     this._hint.text('').attr('display', 'none');
 
     const shift = `translate(${this.margin.left}, ${this.margin.top})`;
     this._grid.attr('transform', shift);
-    this._layers.attr('transform', shift);
+    this._ridges.attr('transform', shift);
     this._axes.attr('transform', shift);
+    this._labels.attr('transform', shift);
 
-    this._drawGrid(innerW, innerH);
-    this._drawAxes(innerW, innerH);
+    // Newest first: rows[0] is the newest session (bottom, painted last).
+    const rows = sortNewestFirst([...this.slices.values()]);
+    const layout = ridgeLayout(rows.length || 1, innerH, OVERLAP);
+    const ridgeHeight = layout[0].ridgeHeight;
 
-    if (this.order.length === 0) {
+    const x = d3.scaleLinear().domain([this.range.min, this.range.max]).range([0, innerW]);
+    const grid = densityGrid(this.range, GRID_POINTS);
+    const bandwidth = bandwidthFor(this.range);
+    const rangeKey = this._rangeKey();
+
+    this._drawAxes(x, innerW, innerH);
+
+    if (rows.length === 0) {
       this._drawEmpty(innerW, innerH);
       return;
     }
 
-    this.order.forEach((id, slot) => this._drawLayer(id, slot, innerW));
-    this._drawLegend();
+    // A shared density max keeps every ridge on the same y-scale (the gallery's
+    // look): the tallest ridge fills the band, the rest stay proportional.
+    let maxDensity = 0;
+    const caches = rows.map((slice) => {
+      const cache = this._density(slice, grid, bandwidth, rangeKey);
+      for (const point of cache.points) {
+        if (point.y > maxDensity) maxDensity = point.y;
+      }
+      return cache;
+    });
+    if (!(maxDensity > 0)) maxDensity = 1;
+    const y = d3.scaleLinear().domain([0, maxDensity]).range([0, ridgeHeight]);
+
+    // Draw rows back-to-front (oldest first, newest last) so the newest/live
+    // ridge paints over the ones behind it -- the task's reversed draw order.
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      this._drawRidge(rows[i], layout[i], caches[i], x, y);
+    }
+    this._drawLabels(rows, layout);
   }
 
-  _drawGrid(innerW, innerH) {
-    for (const f of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
-      const x = f * innerW;
-      this._grid.append('line')
-        .attr('x1', x).attr('x2', x)
-        .attr('y1', 0).attr('y2', innerH)
-        .attr('stroke', GRID).attr('stroke-width', 1);
+  _drawRidge(slice, slot, cache, x, y) {
+    const baseline = slot.baseline;
+    const group = this._ridges.append('g').attr('class', 'ridge').attr('data-id', slice.id);
+
+    // faint per-row baseline across the full width
+    group.append('line')
+      .attr('class', 'ridge-baseline')
+      .attr('x1', 0).attr('x2', x.range()[1])
+      .attr('y1', baseline).attr('y2', baseline)
+      .attr('stroke', BASELINE)
+      .attr('stroke-width', 1);
+
+    const area = d3.area()
+      .curve(d3.curveBasis)
+      .x((d) => x(d.x))
+      .y0(baseline)
+      .y1((d) => baseline - y(d.y));
+
+    const line = d3.line()
+      .curve(d3.curveBasis)
+      .x((d) => x(d.x))
+      .y((d) => baseline - y(d.y));
+
+    // filled ridge, colored by the session's mean value (shared heightToColor)
+    group.append('path')
+      .attr('class', 'ridge-area')
+      .attr('d', area(cache.points))
+      .attr('fill', cache.color)
+      .attr('fill-opacity', RIDGE_OPACITY)
+      .attr('stroke', 'none');
+
+    // thin bright top edge: only over the bump, so the flat zero-density tail
+    // does not read as a bright baseline. The faint baseline line above is the
+    // only mark across the empty span.
+    const edgePoints = cache.points.filter((d) => d.y > 1e-6);
+    group.append('path')
+      .attr('class', 'ridge-edge')
+      .attr('d', line(edgePoints))
+      .attr('fill', 'none')
+      .attr('stroke', EDGE)
+      .attr('stroke-width', 1);
+  }
+
+  _drawLabels(rows, layout) {
+    // Rows top-to-bottom (oldest first) so the top duplicate keeps no suffix and
+    // later same-minute sessions gain #2, #3, ...
+    const display = [...rows].reverse();
+    const suffixes = disambiguateLabels(display.map((s) => ({ startedAt: s.startedAt })));
+    const idToSuffix = new Map();
+    display.forEach((slice, idx) => idToSuffix.set(slice.id, suffixes[idx]));
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const slice = rows[i];
+      const baseline = layout[i].baseline;
+      const isLive = slice.id === this.liveId;
+      const count = slice.values.length;
+      const label = sessionLabel(slice.startedAt, count, isLive)
+        + (idToSuffix.get(slice.id) || '');
+
+      this._labels.append('text')
+        .attr('x', -8)
+        .attr('y', baseline)
+        .attr('text-anchor', 'end')
+        .attr('dy', '0.32em')
+        .attr('fill', isLive ? LABEL : LABEL_MUTED)
+        .attr('font-family', 'ui-monospace, Menlo, monospace')
+        .attr('font-size', 11)
+        .text(label);
     }
+  }
+
+  _drawAxes(x, innerW, innerH) {
+    const ticks = x.ticks(6);
+
+    // vertical gridlines from the x axis, full plot height
+    for (const tick of ticks) {
+      this._grid.append('line')
+        .attr('x1', x(tick)).attr('x2', x(tick))
+        .attr('y1', 0).attr('y2', innerH)
+        .attr('stroke', GRID)
+        .attr('stroke-width', 1);
+    }
+
+    const xAxis = this._axes.append('g')
+      .attr('class', 'x-axis')
+      .attr('transform', `translate(0, ${innerH})`);
+    xAxis.call(d3.axisBottom(x).tickValues(ticks).tickSize(6));
+    xAxis.selectAll('.domain').attr('stroke', AXIS);
+    xAxis.selectAll('.tick line').attr('stroke', AXIS);
+    xAxis.selectAll('.tick text').attr('fill', TEXT).attr('font-size', 10);
   }
 
   _drawEmpty(innerW, innerH) {
@@ -233,161 +343,5 @@ export class D3Visualizer {
       .attr('fill', TEXT)
       .attr('font-size', 14)
       .text('no recordings yet');
-  }
-
-  _layerGeometry(slot, values, innerW) {
-    const t = this._transform(slot);
-    const n = values.length;
-    const denom = n > 1 ? n - 1 : 1;
-    const points = [];
-    const heights = [];
-    for (let i = 0; i < n; i += 1) {
-      const x = (i / denom) * innerW;
-      const h = heightForValue(values[i], this.range, this.maxHeight);
-      heights.push(h);
-      points.push(projectPoint(x, h, t));
-    }
-    return { t, points, heights, n };
-  }
-
-  _drawLayer(id, slot, innerW) {
-    const slice = this.slices.get(id);
-    const values = slice.values || [];
-    const t = this._transform(slot);
-    const bandBottom = t.y;
-    const bandTop = t.y - this.maxHeight * t.scale;
-
-    const group = this._layers.append('g').attr('class', 'layer').attr('data-id', id);
-
-    // terrain fill gradient: blue (floor) to red (roof) over this layer's band
-    makeGradient(this._defs, slice.gradId, bandTop, bandBottom);
-
-    if (values.length === 0) {
-      // Empty live slice: a flat baseline so the front layer is visible before
-      // the first sample lands, and it grows into the terrain as samples arrive.
-      group.append('line')
-        .attr('x1', t.x).attr('x2', t.x + innerW * t.scale)
-        .attr('y1', bandBottom).attr('y2', bandBottom)
-        .attr('stroke', SERIES).attr('stroke-width', 1.2);
-      return;
-    }
-
-    const { points, heights } = this._layerGeometry(slot, values, innerW);
-
-    // continuous area: a missing value sits at the floor, exactly like three.js
-    group.append('path')
-      .attr('d', d3.area().x((d) => d.x).y0(bandBottom).y1((d) => d.y)(points))
-      .attr('fill', `url(#${slice.gradId})`)
-      .attr('stroke', 'none');
-
-    // thin white series line
-    group.append('path')
-      .attr('d', d3.line().x((d) => d.x).y((d) => d.y)(points))
-      .attr('fill', 'none')
-      .attr('stroke', SERIES)
-      .attr('stroke-width', 1.4);
-
-    // trailing averages: cyan (50-sample) and yellow (25-sample)
-    this._drawAverage(group, values, innerW, t, AVG_LONG, TRAILING_LONG);
-    this._drawAverage(group, values, innerW, t, AVG_SHORT, TRAILING_SHORT);
-
-    // small delta bars under the front layer's baseline
-    if (slot === 0 && values.length > 1) {
-      this._drawDeltas(group, heights, innerW, bandBottom);
-    }
-  }
-
-  _drawAverage(group, values, innerW, t, color, windowSize) {
-    const avg = movingAverage(values, windowSize);
-    const n = avg.length;
-    if (!n) return;
-    const denom = n > 1 ? n - 1 : 1;
-    const pts = [];
-    for (let i = 0; i < n; i += 1) {
-      const v = avg[i];
-      if (typeof v !== 'number' || !Number.isFinite(v)) continue;
-      const x = (i / denom) * innerW;
-      const h = heightForValue(v, this.range, this.maxHeight);
-      pts.push(projectPoint(x, h, t));
-    }
-    if (pts.length < 2) return;
-    group.append('path')
-      .attr('d', d3.line().x((d) => d.x).y((d) => d.y)(pts))
-      .attr('fill', 'none')
-      .attr('stroke', color)
-      .attr('stroke-width', 1)
-      .attr('opacity', 0.9);
-  }
-
-  _drawDeltas(group, heights, innerW, bandBottom) {
-    const n = heights.length;
-    const cap = this.maxHeight * 0.35;
-    for (let i = 1; i < n; i += 1) {
-      const delta = heights[i] - heights[i - 1];
-      const barH = Math.min(cap, Math.abs(delta));
-      group.append('rect')
-        .attr('x', (i / (n - 1)) * innerW - 1)
-        .attr('y', bandBottom + 4 - barH)
-        .attr('width', 2)
-        .attr('height', barH)
-        .attr('fill', delta >= 0 ? '#49d98a' : '#f06a6a')
-        .attr('opacity', 0.8);
-    }
-  }
-
-  _drawLegend() {
-    // One start-time row per layer, front (newest) first, anchored at the
-    // top-right of the plot area where the HUD does not cover it. A legend is
-    // used instead of per-layer text because the oblique offsets are only a few
-    // pixels apart and the timestamps would overlap into an illegible smear.
-    const legend = this._axes.append('g').attr('class', 'legend')
-      .attr('transform', `translate(${this.innerW}, 6)`);
-
-    this.order.forEach((id, slot) => {
-      const slice = this.slices.get(id);
-      const label = labelFor(slice.startedAt);
-      const row = legend.append('g').attr('transform', `translate(0, ${slot * 15})`);
-
-      row.append('rect')
-        .attr('x', -8).attr('y', -9)
-        .attr('width', 8).attr('height', 8)
-        .attr('fill', slot === 0 ? FRONT_SWATCH : SWATCH)
-        .attr('opacity', 0.9);
-
-      row.append('text')
-        .attr('x', -14)
-        .attr('text-anchor', 'end')
-        .attr('dy', '0.32em')
-        .attr('fill', slot === 0 ? LABEL : TEXT_LABEL)
-        .attr('font-family', 'ui-monospace, Menlo, monospace')
-        .attr('font-size', 11)
-        .text(slot === 0 ? `${label}  (front)` : label);
-    });
-  }
-
-  _drawAxes(innerW, innerH) {
-    const yScale = d3.scaleLinear()
-      .domain([this.range.min, this.range.max])
-      .range([innerH, innerH - this.maxHeight]);
-
-    const yAxis = this._axes.append('g').attr('class', 'y-axis');
-    yAxis.call(d3.axisLeft(yScale).ticks(5).tickSize(-innerW));
-    yAxis.selectAll('.domain').attr('stroke', AXIS);
-    yAxis.selectAll('.tick line').attr('stroke', GRID).attr('stroke-width', 1);
-    yAxis.selectAll('.tick text').attr('fill', TEXT).attr('font-size', 10);
-
-    // The X axis is normalized time: each session is stretched to the full
-    // width, matching how the three.js terrain maps one slice onto one band.
-    const xAxis = this._axes.append('g')
-      .attr('class', 'x-axis')
-      .attr('transform', `translate(0, ${innerH})`);
-    xAxis.call(
-      d3.axisBottom(d3.scaleLinear().domain([0, 1]).range([0, innerW]))
-        .ticks(6)
-        .tickSize(6)
-    );
-    xAxis.selectAll('.domain').attr('stroke', AXIS);
-    xAxis.selectAll('.tick line').attr('stroke', AXIS);
-    xAxis.selectAll('.tick text').attr('fill', TEXT).attr('font-size', 10);
   }
 }

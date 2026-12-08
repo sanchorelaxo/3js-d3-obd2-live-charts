@@ -72,6 +72,16 @@ def test_app_js_wires_the_data_layer_to_the_controls():
     assert "offline" in source
 
 
+def test_the_hud_hint_depends_on_the_renderer():
+    app = (STATIC / "js" / "app.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    # orbit/scroll is three.js only; the d3 view gets its own hint instead.
+    assert re.search(r'class="hint" id="hint"', html)
+    assert "drag to orbit, scroll to zoom" in app
+    assert "signal value along the x axis" in app
+
+
 def test_the_bootstrap_uses_the_vendored_modules_rather_than_a_cdn():
     source = (STATIC / "js" / "app.js").read_text()
 

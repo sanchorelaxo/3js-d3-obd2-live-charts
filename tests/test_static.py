@@ -82,10 +82,23 @@ def test_the_d3_view_exports_the_same_renderer_contract():
     source = read("js/d3view.js")
 
     assert re.search(r"export class D3Visualizer", source)
-    # height and color mean the same as three.js: the shared ramp is imported
-    assert "heightToColor" in source
+    # The ridgeline fill shares three.js's color ramp: d3view colors by the
+    # session mean through meanColor, which wraps the same heightToColor.
+    assert "meanColor" in source
+    assert "ridgeLayout" in source
     for method in ("build", "update", "trim", "setRange", "invalidate"):
         assert f"{method}(" in source, method
+
+
+def test_the_shared_color_ramp_lives_in_one_place_per_renderer():
+    terrain = read("js/terrain.js")
+    project = read("js/d3project.js")
+
+    # three.js uses terrain.js's ramp; the D3 view uses d3project.js's copy.
+    # Both define the same blue-to-red mapping (tests/test_d3view.mjs pins the
+    # parity numerically).
+    assert re.search(r"export function heightToColor", terrain)
+    assert re.search(r"export function heightToColor", project)
 
 
 @pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])

@@ -1,109 +1,201 @@
-// d3project.js: the pure geometry of the D3 (SVG) view.
+// d3project.js: the pure math behind the D3 ridgeline view.
 //
-// Everything in this file is a function of its arguments: no DOM, no d3, no
-// three.js, no random numbers, no time. That is what lets tests/test_d3view.mjs
-// run it under `node --test` and lets the renderer (d3view.js) share exactly
-// the same numbers with the three.js terrain.
+// Everything here is a deterministic function of its inputs: no DOM, no d3,
+// no three.js, no randomness, no time source. That is what lets
+// tests/test_d3view.mjs exercise the density estimate, the row layout, the
+// label formatting and the color mapping for real under `node --test` instead
+// of regex-checking a source file.
 //
-// The projection is an oblique/isometric stack. The newest session is slot 0
-// and sits nearest the viewer: largest scale, lowest on screen. Every older
-// session moves one step up and to the right and is foreshortened by a fixed
-// factor, matching the Z stacking the three.js view draws today.
+// The ridgeline is one ridge (a kernel density estimate over that session's
+// samples) per recording session, stacked with overlap so each ridge's peak
+// intrudes into the row above -- the d3-graph-gallery joyplot/ridgeline look.
 
-// The isometric offset between adjacent layers, in screen pixels.
-export const STEP_X = 18;
-export const STEP_Y = -22;
+// How far a ridge tilts above its own band, as a fraction of the band height.
+// 0.5 means a ridge's peak rises half a band into the row above it.
+export const OVERLAP = 0.5;
 
-// How much each layer behind the front is scaled down (multiplied per slot).
-export const FORESHORTEN = 0.9;
+// The density is evaluated on this fixed grid over the value domain, so every
+// ridge shares one x resolution and the KDE cost is bounded per session.
+export const GRID_POINTS = 80;
 
-// The value band of the front layer in pixels: a normalized height of 1.0 maps
-// to this many screen pixels before foreshortening.
-export const MAX_HEIGHT = 150;
+// -- kernel density estimate (the gallery's recipe) --------------------------
 
-// Trailing-average windows for the cyan (long) and yellow (short) lines.
-export const TRAILING_LONG = 50;
-export const TRAILING_SHORT = 25;
-
-// The transform for one layer. `slot` counts back from the front: 0 is the
-// newest (front) session, 1 the one behind it, and so on.
-export function layerTransform(slot, baseX = 0, baseY = 0) {
-  const scale = FORESHORTEN ** slot;
-  return {
-    slot,
-    scale,
-    x: baseX + STEP_X * slot,
-    y: baseY + STEP_Y * slot,
+export function kernelEpanechnikov(k) {
+  return function (v) {
+    return Math.abs((v /= k)) <= 1 ? (0.75 * (1 - v * v)) / k : 0;
   };
 }
 
-// The ordered transforms for a stack of `count` layers, front first.
-export function stackSlots(count, baseX = 0, baseY = 0) {
-  const slots = [];
-  for (let slot = 0; slot < count; slot += 1) {
-    slots.push(layerTransform(slot, baseX, baseY));
-  }
-  return slots;
-}
-
-// Project a point in a layer's own space to the screen. `x` is the horizontal
-// position across the layer (0..layer width), `height` is the distance above
-// the layer's baseline in pixels (positive is up). The result is in screen
-// pixels.
-export function projectPoint(x, height, transform) {
-  return {
-    x: transform.x + x * transform.scale,
-    y: transform.y - height * transform.scale,
+export function kernelDensityEstimator(kernel, X) {
+  return function (V) {
+    return X.map((x) => [x, meanOf(V.map((v) => kernel(x - v)))]);
   };
 }
 
-// The normalized height of a raw value against a signal's [min, max] range,
-// clamped to [0, 1]. A missing value sits at the floor, exactly like the
-// three.js terrain's sampleValue() maps a non-finite value to the bottom.
-export function normalizeValue(raw, { min, max }) {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
-  const span = max - min;
-  const safeSpan = span > 0 ? span : 1;
-  return Math.min(1, Math.max(0, (raw - min) / safeSpan));
-}
-
-// The pixel height for a raw value: its normalized height times the band
-// height. This is the same mapping three.js uses (t * maxHeight), so a signal
-// value renders at the same proportional height in both views.
-export function heightForValue(raw, range, maxHeight = MAX_HEIGHT) {
-  return normalizeValue(raw, range) * maxHeight;
-}
-
-// The layer label: the session start time, or "live" when there is none yet.
-export function labelFor(startedAt) {
-  if (!startedAt) return 'live';
-  const date = new Date(startedAt);
-  if (Number.isNaN(date.getTime())) return 'live';
-  return date.toLocaleString();
-}
-
-// A trailing (moving) average of width `window`, over the finite values only:
-// a non-finite sample is excluded rather than counted as zero, so a missing
-// reading does not drag the average toward the floor.
-export function movingAverage(values, window) {
-  if (!(window > 0)) return values.slice();
-  const out = new Array(values.length);
+// The mean of the finite samples, or null when there are none. Mirrors d3.mean
+// (a missing/null/NaN value is excluded, not averaged in as zero).
+export function meanOf(values) {
   let sum = 0;
   let count = 0;
-  for (let i = 0; i < values.length; i += 1) {
-    const value = values[i];
+  for (const value of values) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       sum += value;
       count += 1;
     }
-    if (i >= window) {
-      const dropped = values[i - window];
-      if (typeof dropped === 'number' && Number.isFinite(dropped)) {
-        sum -= dropped;
-        count -= 1;
-      }
-    }
-    out[i] = count > 0 ? sum / count : null;
   }
+  return count ? sum / count : null;
+}
+
+// -- domain and density ------------------------------------------------------
+
+// A fixed grid of `count` points spanning [range.min, range.max], inclusive.
+// An empty array signals a degenerate range the caller should not draw.
+export function densityGrid(range, count = GRID_POINTS) {
+  const span = (range?.max ?? 0) - (range?.min ?? 0);
+  if (!Number.isFinite(span) || span <= 0) return [];
+  const n = Math.max(2, Math.floor(count));
+  const out = new Array(n);
+  for (let i = 0; i < n; i += 1) out[i] = range.min + (span * i) / (n - 1);
   return out;
+}
+
+// The kernel bandwidth scales with the value span so "wide" signals (rpm up to
+// 7000) get proportionally wider kernels than "narrow" ones (load, 0-100).
+export function bandwidthFor(range, fraction = 1 / 16) {
+  const span = (range?.max ?? 0) - (range?.min ?? 0);
+  return Number.isFinite(span) && span > 0 ? span * fraction : 1;
+}
+
+// A per-sample density curve [{ x, y }, ...] over `grid`. Non-finite samples
+// are dropped before the estimate so a gap does not flatten the curve.
+export function estimateDensity(values, grid, bandwidth) {
+  if (!grid || grid.length === 0) return [];
+  const finite = (values || []).filter(
+    (v) => typeof v === 'number' && Number.isFinite(v)
+  );
+  if (finite.length === 0) return grid.map((x) => ({ x, y: 0 }));
+  const density = kernelDensityEstimator(kernelEpanechnikov(bandwidth), grid)(
+    finite
+  );
+  return density.map(([x, y]) => ({ x, y }));
+}
+
+// -- row layout --------------------------------------------------------------
+
+// Vertical layout of `count` rows over a `height`-pixel plot, reproducing the
+// gallery's scaleBand(...).paddingInner(1) stacking with an explicit overlap:
+// each row owns an equal band, and its ridge is (1 + overlap) bands tall so
+// its peak rises `overlap` bands into the row above. The band height is chosen
+// so the topmost ridge peak lands exactly at y = 0 -- no clipping, no wasted
+// headroom -- which keeps the whole stack fitting for any N (the stack limit).
+//
+//   bandHeight   = height / (count + overlap)
+//   ridgeHeight  = bandHeight * (1 + overlap)
+//   baseline(i)  = height - i * bandHeight      // slot 0 is the bottom row
+//
+// `slot` 0 is the front/bottom row (newest), increasing slots go up (older).
+export function ridgeLayout(count, height, overlap = OVERLAP) {
+  const n = Math.max(1, Math.floor(Number(count) || 0));
+  const o = Number.isFinite(overlap) ? overlap : OVERLAP;
+  const bandHeight = height / (n + o);
+  const ridgeHeight = bandHeight * (1 + o);
+  const rows = [];
+  for (let slot = 0; slot < n; slot += 1) {
+    rows.push({
+      slot,
+      baseline: height - slot * bandHeight,
+      ridgeHeight,
+      bandHeight,
+    });
+  }
+  return rows;
+}
+
+// -- color (kept in sync with terrain.js) ------------------------------------
+
+// Blue (low, t=0) to red (high, t=1). This is the same ramp terrain.js uses
+// for the three.js view; keep the two copies identical so a drive maps to the
+// same color family in both renderers. tests/test_d3view.mjs pins the parity.
+export function heightToColor(t, target = { r: 0, g: 0, b: 0 }) {
+  const clamped = Math.min(1, Math.max(0, t));
+  target.r = clamped;
+  target.g = 0.15 * (1 - clamped) + 0.1 * clamped;
+  target.b = 1 - 0.9 * clamped;
+  return target;
+}
+
+// The ridge fill color: the session's mean value, normalized to the shared
+// range, through heightToColor -- the same color family the three.js terrain
+// uses for that session's mean height.
+export function meanColor(values, range, target) {
+  const mean = meanOf(values);
+  if (mean === null) return heightToColor(0, target);
+  const span = (range?.max ?? 0) - (range?.min ?? 0);
+  const t = span > 0 ? (mean - (range?.min ?? 0)) / span : 0;
+  return heightToColor(t, target);
+}
+
+// -- labels ------------------------------------------------------------------
+
+// 'HH:MM' in the local time zone, or null for a missing/unparseable start.
+export function formatHm(startedAt) {
+  if (startedAt == null || startedAt === '') return null;
+  const date = startedAt instanceof Date ? startedAt : new Date(startedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+// The left-hand label for one session row: 'HH:MM <count>' plus an optional
+// 'live' tag. A missing start time (a stream-discovered recording) omits HH:MM.
+export function sessionLabel(startedAt, count, isLive = false) {
+  const hm = formatHm(startedAt);
+  const parts = [];
+  if (hm) parts.push(hm);
+  parts.push(String(count));
+  if (isLive) parts.push('live');
+  return parts.join(' ');
+}
+
+// When two or more sessions share an HH:MM, the second and later get a ' #2',
+// ' #3', ... suffix so the labels stay distinguishable. Returns one suffix (or
+// '') per entry, in the input order.
+export function disambiguateLabels(entries) {
+  const totals = new Map();
+  for (const entry of entries) {
+    const hm = formatHm(entry.startedAt) ?? '';
+    totals.set(hm, (totals.get(hm) || 0) + 1);
+  }
+  const seen = new Map();
+  return entries.map((entry) => {
+    const hm = formatHm(entry.startedAt) ?? '';
+    if ((totals.get(hm) || 0) <= 1) return '';
+    const k = (seen.get(hm) || 0) + 1;
+    seen.set(hm, k);
+    return k > 1 ? ` #${k}` : '';
+  });
+}
+
+// -- ordering ----------------------------------------------------------------
+
+// A comparable key for a start time: newer is larger; a missing start time is
+// the newest of all (it is the live/open recording).
+export function startedAtKey(startedAt) {
+  if (startedAt == null || startedAt === '') return Number.POSITIVE_INFINITY;
+  const t =
+    typeof startedAt === 'number' ? startedAt : new Date(startedAt).getTime();
+  return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
+}
+
+// Newest-first order (newest -> bottom row). Stable: equal keys keep their
+// input order (the live recording built last sorts to the front of its ties).
+export function sortNewestFirst(entries) {
+  const indexed = entries.map((entry, i) => ({
+    entry,
+    i,
+    key: startedAtKey(entry.startedAt),
+  }));
+  indexed.sort((a, b) => b.key - a.key || a.i - b.i);
+  return indexed.map((x) => x.entry);
 }

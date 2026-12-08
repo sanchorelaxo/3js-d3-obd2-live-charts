@@ -125,21 +125,25 @@ Checks: `pytest test_sampler.py` green; module imports against `vendor/`.
 
 Assignee: default
 
-Own session lifecycle and write samples to Mongo per Task 3's schema.
+Own recording lifecycle and write samples to Mongo per Task 3's schema. Live
+data always streams; persistence is gated by an active recording.
 
 - `server/session.py`:
   - `class SessionManager` — `start_session()` inserts a `sessions` doc and
-    returns its id; `end_session(id)` sets `ended_at`.
-  - `async def run(manager, sampler, ws_broadcast)`: on connect, start a session;
-    loop `iter_samples`; on each tick, insert one `samples` doc and forward the
-    sample to any WebSocket handlers (via a callback); on disconnect, end the
-    session. Never lets a Bluetooth or Mongo error kill the loop — it emits a
-    `status` and keeps the API alive.
+    returns its id; `stop_session(id)` sets `ended_at`; `active()` returns the
+    current recording or None. Only one active recording at a time; a second
+    `start` while one is live returns the existing id (idempotent).
+  - `async def run(manager, sampler, ws_broadcast)`: loop `iter_samples`; on
+    each tick, always forward the sample to WebSocket handlers, but insert a
+    `samples` doc only while a session is active. On Bluetooth disconnect,
+    auto-stop the active session. Never lets a Bluetooth or Mongo error kill
+    the loop — it emits a `status` and keeps the API alive.
 - Persistence uses one insert per tick (1 Hz) — no batching needed at this rate.
 
 Checks: integration test with a fake sampler over a real podman Mongo: run N
-ticks, assert N+1 documents (`sessions` + `samples`) and `sessions.ended_at`
-is set after the loop exits.
+ticks with no recording (assert 0 `samples` docs), start a session, run M
+ticks (assert M sample docs), stop, run K more (assert no new docs), and
+assert `sessions.ended_at` is set after stop.
 
 ## Task 6 — REST API
 
@@ -151,6 +155,9 @@ Expose the API contract from the spec.
   - `GET /api/signals` → the signal table (from a small `server/signals.py`).
   - `GET /api/sessions` → recent sessions, newest first, capped.
   - `GET /api/sessions/{id}/samples?signal=rpm` → `[{ts, value}]` ascending.
+  - `POST /api/sessions/start` → `{id, started_at}`; `POST
+    /api/sessions/{id}/stop` → `{id, started_at, ended_at}`; `GET
+    /api/sessions/active` → current recording or none.
 - `server/signals.py` — the table from the spec (key/unit/min/max) as the
   single source the sampler, API, and frontend all reference.
 
@@ -202,13 +209,18 @@ Wire the scene to the backend and add the controls.
   batched redraws (no per-message geometry rebuild).
 - Select list of signals (rpm/speed/load) swaps the height signal; integer
   input for max stacked sessions (older slices drop when exceeded).
-- Current session's terrain grows live as samples arrive; a `status`
-  `disconnected` shows a "car offline" state without clearing history.
+- A record/stop button toggles recording via the start/stop endpoints, with a
+  visible recording indicator; starting a recording adds a new front-most
+  slice that then grows live.
+- While recording, the current session's terrain grows live as samples arrive;
+  a `status` `disconnected` shows a "car offline" state without clearing
+  history.
 
 Acceptance: with a simulated feed (Task 10's harness), the terrain updates in
 real time, switching the select rebuilds all slices for the chosen signal
-(with correct per-signal height normalization), and the max-stack setting
-drops the oldest slice.
+(with correct per-signal height normalization), the max-stack setting drops
+the oldest slice, and the record button starts a persisted slice and stop
+finalizes it.
 
 ## Task 10 — Integration + end-to-end
 

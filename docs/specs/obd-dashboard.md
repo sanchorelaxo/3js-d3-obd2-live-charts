@@ -5,9 +5,10 @@ Status: design doc (spec) — produced by brainstorming, drives the implementati
 ## Intent
 
 A real-time 3D "terrain/landscape" dashboard for OBD-II data. Time runs along
-one axis, the signal value is the height of the terrain, and each *connection
-session* to the car is stacked along the Z axis so you can see every drive (or
-recording) as a slice, labeled with its start timestamp.
+one axis, the signal value is the height of the terrain, and each *recording
+session* (started and stopped with a record button) is stacked along the Z axis
+so you can see every drive you captured as a slice, labeled with its start
+timestamp.
 
 Built on two references:
 
@@ -24,11 +25,11 @@ Built on two references:
 1. Live 3D terrain for THREE signals to start: engine RPM, vehicle speed,
    engine load (absolute %). A select list chooses which signal the terrain
    shows; more signals can be added later without touching the scene code.
-2. Each connection session to the car becomes one terrain slice on the Z axis,
-   labeled with its start timestamp.
+2. Each recording session (started and stopped with the record button) becomes
+   one terrain slice on the Z axis, labeled with its start timestamp.
 3. A settings control sets the maximum number of sessions stacked on Z
    (integer; older slices drop off when the limit is hit).
-4. The current session's terrain updates in real time as samples stream in.
+4. The current recording's terrain updates in real time as samples stream in.
 5. History persists in Mongo: every sample is stored, so historical sessions
    re-render from the backend instead of being held in browser memory.
 
@@ -81,17 +82,17 @@ Built on two references:
 - Mongo: separate podman container, DB `obd_dashboard`, host port 27018 (avoids
   `ariadne-mongo` on 27017).
 - Sampling rate: 1 Hz default, configurable.
-- Z-axis session semantics: **automatic** — each time the server establishes a
-  connection to the car (opens the OBD stream), a new `session` document starts;
-  when the connection closes, the session's `ended_at` is set. No manual
-  start/stop recording UI in v1. (This is the one decision the user may want to
-  flip to manual recording — it is a single change in the session manager.)
+- Z-axis session semantics: **manual recording** — a record button starts a new
+  `session` (inserts the document and returns its id) and a stop button sets its
+  `ended_at`. Live data streams regardless of recording; samples are only
+  persisted under an active recording. A Bluetooth disconnect while recording
+  auto-stops the session so nothing is left open-ended.
 
 ## Data model (owned by the `mongodb` profile)
 
 Database `obd_dashboard`.
 
-- `sessions` — one document per connection to the car:
+- `sessions` — one document per recording session:
   `{_id, started_at, ended_at}`.
 - `samples` — one document per tick:
   `{_id, session_id, ts, rpm, speed, load}` where each signal is `float | null`
@@ -125,6 +126,10 @@ REST (JSON):
   capped by the configured max-stacked-sessions default.
 - `GET /api/sessions/{id}/samples?signal=rpm` → `[{ts, value}, ...]` time
   series for one session, ordered ascending.
+- `POST /api/sessions/start` → `{id, started_at}` — begins a recording.
+- `POST /api/sessions/{id}/stop` → `{id, started_at, ended_at}` — ends one.
+- `GET /api/sessions/active` → `{recording: bool, id, started_at}` — current
+  recording state (or none).
 
 WebSocket (`/ws`):
 
@@ -145,8 +150,12 @@ Static: `/` serves the three.js dashboard.
 - `OrbitControls` to rotate/zoom the terrain.
 - A select list of signals (rpm/speed/load) that swaps which signal drives the
   terrain height; an integer input for max stacked sessions.
-- Live update: the current session's terrain grows as `/ws` `sample` messages
-  arrive (batched, not per-message redraw — article's buffering approach).
+- A record/stop button toggles recording via `/api/sessions/start` and
+  `/api/sessions/{id}/stop`, with a visible recording indicator; starting a
+  recording adds a new front-most slice.
+- Live update: while recording, the current session's terrain grows as `/ws`
+  `sample` messages arrive (batched, not per-message redraw — the article's
+  buffering approach).
 - Historical sessions hydrate from `/api/sessions` + `/api/sessions/{id}/samples`.
 
 ## Execution model

@@ -20,16 +20,19 @@
 // math in d3project.js without touching the DOM or three.js.
 
 import {
+  axisFor,
   bandLayout,
   disambiguateLabels,
   maxFraction,
   meanColor,
   meanOf,
   normalizeValue,
+  offsetLabel,
   rgbString,
   ridgeOpacity,
   sessionLabel,
   sortNewestFirst,
+  xPosition,
 } from './d3project.js';
 import { fitDomain } from './domain.js';
 
@@ -62,9 +65,12 @@ export class D3Visualizer {
     // Left margin is wide enough for a "HH:MM 60 live #2" label at 11px mono.
     this.margin = { top: 16, right: 20, bottom: 26, left: 104 };
     this.range = options.range ?? { min: 0, max: 1 };
-    // id -> { id, startedAt, values: number[] }
+    // id -> { id, startedAt, times: number[], values: number[] }
     this.slices = new Map();
     this.liveId = null;
+    // Seconds of history to draw, or null for the whole recording. The data
+    // layer has already trimmed the series; this only decides the x mapping.
+    this.windowSeconds = options.windowSeconds ?? null;
     this._svg = null;
     // The fitted value domain, recomputed only when the set of sessions changes
     // (build/remove/trim/setRange/clear) or a live slice grows.
@@ -92,18 +98,24 @@ export class D3Visualizer {
     }
   }
 
-  build({ id, startedAt, values = [] }) {
-    if (this.slices.has(id)) return this.update(id, values);
-    this.slices.set(id, { id, startedAt, values: values ? [...values] : [] });
+  build({ id, startedAt, times = [], values = [] }) {
+    if (this.slices.has(id)) return this.update(id, values, times);
+    this.slices.set(id, {
+      id,
+      startedAt,
+      times: times ? [...times] : [],
+      values: values ? [...values] : [],
+    });
     this._domainDirty = true;
     this._render();
     return this.slices.get(id);
   }
 
-  update(id, values) {
+  update(id, values, times) {
     const slice = this.slices.get(id);
-    if (!slice) return this.build({ id, values });
+    if (!slice) return this.build({ id, values, times });
     slice.values = values ? [...values] : [];
+    if (times !== undefined) slice.times = times ? [...times] : [];
     // A live slice just grew, so the fitted domain may need to widen. It is
     // cheap to refit at these sizes, so recompute rather than settle on a
     // stale domain (no timer).
@@ -140,6 +152,19 @@ export class D3Visualizer {
   setLive(id) {
     this.liveId = id ?? null;
     this._render();
+  }
+
+  // Seconds of history to draw, or null for the whole recording. Only the x
+  // mapping changes: the samples themselves were already trimmed by the data
+  // layer, so both renderers stay on the same values.
+  setWindow(seconds) {
+    const next = Number.isFinite(Number(seconds)) && Number(seconds) > 0
+      ? Number(seconds)
+      : null;
+    if (next === this.windowSeconds) return this.windowSeconds;
+    this.windowSeconds = next;
+    this._render();
+    return this.windowSeconds;
   }
 
   clear() {
@@ -241,23 +266,33 @@ export class D3Visualizer {
   // raw value, normalized against the fitted domain at draw time. Non-finite
   // samples are dropped so a sensor gap does not draw a spike to zero.
   _points(slice, domainKey) {
+    // The axis is part of the cache key: the same samples land on different
+    // x positions when the window changes.
+    const axis = axisFor(slice.times, this.windowSeconds);
+    const key = `${domainKey}|${axis ? `${axis.start}:${axis.end}` : 'index'}`;
     if (
       slice._cache
       && slice._cache.for === slice.values
-      && slice._cache.key === domainKey
+      && slice._cache.forTimes === slice.times
+      && slice._cache.key === key
     ) {
       return slice._cache;
     }
-    const finite = (slice.values || []).filter(
-      (v) => typeof v === 'number' && Number.isFinite(v)
-    );
-    const last = finite.length - 1;
-    const points = finite.map((value, i) => ({
-      x: last > 0 ? i / last : 0,
-      y: value,
+    const values = slice.values || [];
+    const kept = [];
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const at = xPosition(i, values.length, slice.times, axis);
+      if (at === null) continue;
+      kept.push({ at, y: value });
+    }
+    const points = kept.map((row, i) => ({
+      x: axis ? row.at : xPosition(i, kept.length, slice.times, axis),
+      y: row.y,
     }));
     const color = rgbString(meanColor(slice.values, this._domain));
-    slice._cache = { for: slice.values, key: domainKey, points, color };
+    slice._cache = { for: slice.values, forTimes: slice.times, key, points, color };
     return slice._cache;
   }
 
@@ -403,10 +438,16 @@ export class D3Visualizer {
     const xAxis = this._axes.append('g')
       .attr('class', 'x-axis')
       .attr('transform', `translate(0, ${innerH})`);
+    // In a rolling window the ticks count back from each band's own newest
+    // sample ("-60s" on the left, "now" on the right); otherwise they are the
+    // position through the session, as before.
+    const seconds = this.windowSeconds;
     xAxis.call(
       d3.axisBottom(x)
         .tickValues(X_TICKS)
-        .tickFormat((t) => `${Math.round(t * 100)}%`)
+        .tickFormat((t) => (Number.isFinite(seconds)
+          ? offsetLabel((1 - t) * seconds * 1000)
+          : `${Math.round(t * 100)}%`))
         .tickSize(6)
     );
     xAxis.selectAll('.domain').attr('stroke', AXIS);

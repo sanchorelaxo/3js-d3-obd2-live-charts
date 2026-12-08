@@ -174,6 +174,41 @@ export function trimToWindow(series, seconds) {
   return { ts: keptTs, values: keptValues };
 }
 
+// The x axis one slice is drawn on. `null` means the index axis: samples are
+// spread evenly over [0,1] whatever their times were, which is what all-time
+// mode has always looked like. A rolling window instead gives absolute
+// epoch-ms bounds, so each session's own newest sample lands on the right edge
+// and the body scrolls left as new samples arrive.
+export function axisFor(times, seconds) {
+  if (!Number.isFinite(seconds)) return null;
+  const end = latestTs(times);
+  if (end === null) return null;
+  return { start: windowStart(end, seconds), end };
+}
+
+// One sample's x as a fraction of the band width. On the index axis the samples
+// are spread evenly; on a time axis each one sits where its own timestamp falls
+// inside [start, end], so a gap in the data opens a gap in the chart. A sample
+// with no usable ts has no place on a time axis and is dropped (null) rather
+// than stacked at zero.
+export function xPosition(index, count, times, axis) {
+  if (!axis) return count <= 1 ? 0 : index / (count - 1);
+  const at = times?.[index];
+  if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+  const span = axis.end - axis.start;
+  return span > 0 ? (at - axis.start) / span : 1;
+}
+
+// The label under a rolling tick: how far back it sits from the newest sample.
+// Short offsets read in seconds, long ones in whole minutes.
+export function offsetLabel(msBefore) {
+  const ms = Number.isFinite(msBefore) ? Math.max(0, msBefore) : 0;
+  if (ms === 0) return 'now';
+  const seconds = Math.round(ms / 1000);
+  if (seconds >= 120 && seconds % 60 === 0) return `-${seconds / 60}m`;
+  return `-${seconds}s`;
+}
+
 // -- color (kept in sync with terrain.js) ------------------------------------
 
 // Blue (low, t=0) to red (high, t=1). This is the same ramp terrain.js uses

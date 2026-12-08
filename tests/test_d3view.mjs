@@ -13,6 +13,7 @@ import { describe, it } from 'node:test';
 import {
   BACK_OPACITY,
   FRONT_OPACITY,
+  axisFor,
   bandLayout,
   disambiguateLabels,
   formatHm,
@@ -22,6 +23,7 @@ import {
   meanColor,
   meanOf,
   normalizeValue,
+  offsetLabel,
   parseTs,
   ridgeOpacity,
   sessionLabel,
@@ -29,6 +31,7 @@ import {
   startedAtKey,
   trimToWindow,
   windowStart,
+  xPosition,
 } from '../static/js/d3project.js';
 import {
   fitDomain,
@@ -421,5 +424,60 @@ describe('trimToWindow (the trailing slice both renderers draw)', () => {
   it('survives an empty or missing series', () => {
     assert.deepEqual(trimToWindow({ ts: [], values: [] }, 60), { ts: [], values: [] });
     assert.deepEqual(trimToWindow(undefined, 60), { ts: [], values: [] });
+  });
+});
+
+describe('axisFor (which x axis a slice is drawn on)', () => {
+  it('is the index axis in all-time mode (no window)', () => {
+    assert.equal(axisFor([1000, 2000, 3000], null), null);
+    assert.equal(axisFor([1000, 2000, 3000], undefined), null);
+  });
+
+  it('is a time axis ending on the session own newest sample', () => {
+    assert.deepEqual(axisFor([1000, 5000, 3000], 2), { start: 3000, end: 5000 });
+  });
+
+  it('has no axis to build when the slice has no timestamps', () => {
+    assert.equal(axisFor([], 60), null);
+    assert.equal(axisFor([null, null], 60), null);
+  });
+});
+
+describe('xPosition (one sample on that axis)', () => {
+  it('spreads samples evenly over the index axis, oldest first', () => {
+    assert.equal(xPosition(0, 3, [1, 2, 3], null), 0);
+    assert.equal(xPosition(1, 3, [1, 2, 3], null), 0.5);
+    assert.equal(xPosition(2, 3, [1, 2, 3], null), 1);
+  });
+
+  it('puts the only sample of a one-sample slice at the left edge, not NaN', () => {
+    assert.equal(xPosition(0, 1, [42], null), 0);
+  });
+
+  it('places a sample where its own time falls in the window', () => {
+    const axis = { start: 3000, end: 5000 };
+
+    assert.equal(xPosition(0, 3, [3000, 4000, 5000], axis), 0);
+    assert.equal(xPosition(1, 3, [3000, 4000, 5000], axis), 0.5);
+    assert.equal(xPosition(2, 3, [3000, 4000, 5000], axis), 1);
+  });
+
+  it('drops a sample whose timestamp is unusable instead of drawing it at 0', () => {
+    const axis = { start: 0, end: 10 };
+
+    assert.equal(xPosition(0, 2, [null, 10], axis), null);
+  });
+});
+
+describe('offsetLabel (ticks of a rolling axis)', () => {
+  it('counts back from the newest sample', () => {
+    assert.equal(offsetLabel(0), 'now');
+    assert.equal(offsetLabel(15000), '-15s');
+    assert.equal(offsetLabel(60000), '-60s');
+  });
+
+  it('uses minutes once the offsets get long', () => {
+    assert.equal(offsetLabel(120000), '-2m');
+    assert.equal(offsetLabel(600000), '-10m');
   });
 });

@@ -1,4 +1,4 @@
-# obd-dashboard
+# 3js-d3-obd2-live-charts
 
 A local, single-user, real-time 3D "terrain/landscape" dashboard for OBD-II
 data: time runs along one axis, the selected signal (RPM, speed, engine load)

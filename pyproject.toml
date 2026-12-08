@@ -1,5 +1,5 @@
 [project]
-name = "obd-dashboard"
+name = "3js-d3-obd2-live-charts"
 version = "0.1.0"
 description = "Real-time 3D terrain dashboard for OBD-II data"
 requires-python = ">=3.12,<3.13"

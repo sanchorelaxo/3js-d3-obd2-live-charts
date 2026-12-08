@@ -79,7 +79,7 @@ def test_the_hud_hint_depends_on_the_renderer():
     # orbit/scroll is three.js only; the d3 view gets its own hint instead.
     assert re.search(r'class="hint" id="hint"', html)
     assert "drag to orbit, scroll to zoom" in app
-    assert "signal value along the x axis" in app
+    assert "signal value over time" in app
 
 
 def test_the_bootstrap_uses_the_vendored_modules_rather_than_a_cdn():

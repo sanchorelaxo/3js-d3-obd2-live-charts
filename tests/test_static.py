@@ -85,7 +85,7 @@ def test_the_d3_view_exports_the_same_renderer_contract():
     # The ridgeline fill shares three.js's color ramp: d3view colors by the
     # session mean through meanColor, which wraps the same heightToColor.
     assert "meanColor" in source
-    assert "ridgeLayout" in source
+    assert "bandLayout" in source
     for method in ("build", "update", "trim", "setRange", "invalidate"):
         assert f"{method}(" in source, method
 
@@ -97,9 +97,9 @@ def test_the_d3_view_uses_a_fitted_domain_and_a_front_to_back_depth_cue():
     # the shared neutral domain module (domain.js) that three.js also uses
     assert "fitDomain" in source
     assert "from './domain.js'" in source
-    # the shared vertical scale normalises the tallest ridge to its row
-    assert "sharedDensityPeak" in source
-    assert "normaliseHeight" in source
+    # the shared vertical scale normalises each sample through the same clamp
+    # terrain.js uses for its vertex heights
+    assert "normalizeValue" in source
     # and the stack fades front-to-back without inventing new colors
     assert "ridgeOpacity" in source
 

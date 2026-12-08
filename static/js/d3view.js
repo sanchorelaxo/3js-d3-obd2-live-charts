@@ -1,62 +1,60 @@
 // d3view.js: the D3 (SVG) renderer behind the ?render=d3 flag.
 //
-// A ridgeline / joyplot: one filled ridge per recorded session, where x is the
-// signal value in its own units (rpm, km/h, %), y is a kernel density estimate
-// over that session's samples, and the rows are stacked with overlap so each
-// ridge's peak intrudes into the row above. This replaces the old oblique
-// fake-3D stack of polygons, which read as mud.
+// A time series, drawn the same way the three.js terrain reads: one filled band
+// per recorded session, where x is the position along that session's sample
+// axis and y is the signal value normalized inside the band. Sessions stack
+// newest-at-the-bottom, so the newest drive is the front band and older drives
+// recede upward. This replaces the old KDE ridgeline/joyplot, which drew a
+// completely different shape (value along x, density along y) for the same
+// data and therefore disagreed with the terrain view.
 //
-// It is the drop-in sibling of dashboard.js's TerrainVisualizer: the same
-// surface DataManager drives (build/update/trim/setRange/invalidate), and
-// app.js picks one or the other from the ?render= flag. Fill color comes from
-// the session's mean value through the shared heightToColor ramp, so a drive
-// maps to the same blue-to-red color family in both renderers.
+// It is the drop-in sibling of terrain.js's Terrain class: the same surface the
+// data layer drives (build/update/remove/setRange/invalidate/trim), and app.js
+// picks one or the other from the ?render= flag. Both normalize a sample
+// through d3project.js's normalizeValue against the same fitted domain
+// (domain.js fitDomain), so one drive maps to the same height and the same
+// blue-to-red color in either renderer.
 //
 // d3 is loaded as a global (a plain vendored <script> in index.html), so this
 // module has no ESM import of it and tests/test_d3view.mjs can load the pure
-// math in d3project.js without touching the DOM or three.js. The density
-// estimate, the row layout and the label formatting all live in d3project.js.
+// math in d3project.js without touching the DOM or three.js.
 
 import {
-  GRID_POINTS,
-  OVERLAP,
-  bandwidthFor,
-  densityGrid,
+  bandLayout,
   disambiguateLabels,
-  estimateDensity,
+  maxFraction,
   meanColor,
   meanOf,
-  normaliseHeight,
+  normalizeValue,
   rgbString,
-  ridgeLayout,
   ridgeOpacity,
   sessionLabel,
-  sharedDensityPeak,
   sortNewestFirst,
 } from './d3project.js';
 import { fitDomain } from './domain.js';
 
 const d3 = globalThis.d3;
 
-const BG = '#070b12';
 const AXIS = '#1b2942';
 const GRID = '#121a29';
 const TEXT = '#7f92ad';
-const EDGE = '#e8f0fb'; // thin bright top edge of each filled ridge
-const BASELINE = '#142230'; // faint per-row baseline
+const EDGE = '#e8f0fb'; // thin bright top edge of each filled band
+const BASELINE = '#142230'; // faint per-band baseline
 const LABEL = '#cfe3ff';
 const LABEL_MUTED = '#8aa2c0';
 
-// The x domain is fitted to the visible samples by the shared fitDomain (see
-// domain.js) with this padding either side of the span, then rounded to nice
-// ticks; the full sensor range is only an outer clamp. three.js uses the very
-// same fitDomain for height and color, so both renderers read one domain.
+// The value domain (shared with terrain.js) is fitted to the visible samples
+// with this padding either side of the span, then rounded to nice ticks; the
+// full sensor range is only an outer clamp.
 const FIT_PADDING = 0.04;
 
-// A thin gutter at the top (the top ridge's peak clears the edge by its
-// height) and above the x axis (the bottom ridge never touches the axis line).
+// A thin gutter at the top (the top band clears the edge) and above the x axis.
 const TOP_CLEAR = 12;
 const BOTTOM_CLEAR = 10;
+
+// The x axis is a position along the sample axis, not a value, so it is
+// labelled in percent of the recording rather than in signal units.
+const X_TICKS = [0, 0.25, 0.5, 0.75, 1];
 
 export class D3Visualizer {
   constructor(container, options = {}) {
@@ -68,18 +66,16 @@ export class D3Visualizer {
     this.slices = new Map();
     this.liveId = null;
     this._svg = null;
-    // The fitted x domain, recomputed only when the set of sessions changes
-    // (build/remove/trim/setRange/clear), not on every live tick.
+    // The fitted value domain, recomputed only when the set of sessions changes
+    // (build/remove/trim/setRange/clear) or a live slice grows.
     this._domain = null;
     this._domainDirty = true;
-    this._rowHeightPx = 0;
-    this._maxRidgePx = 0;
     this._build();
     this._onResize = () => this._render();
     if (typeof window !== 'undefined') window.addEventListener('resize', this._onResize);
   }
 
-  // The same hook TerrainVisualizer exposes so app.js and DataManager do not
+  // The same hook Terrain exposes so app.js and the data layer do not
   // special-case the renderer. D3 draws synchronously in build/update/trim/
   // setRange, so invalidate() just forwards the repaint request (a no-op here).
   invalidate() {
@@ -110,7 +106,7 @@ export class D3Visualizer {
     slice.values = values ? [...values] : [];
     // A live slice just grew, so the fitted domain may need to widen. It is
     // cheap to refit at these sizes, so recompute rather than settle on a
-    // stale axis (no timer).
+    // stale domain (no timer).
     this._domainDirty = true;
     this._render();
     return slice;
@@ -124,9 +120,9 @@ export class D3Visualizer {
     return true;
   }
 
-  // Drop the oldest sessions (smallest start time, i.e. the top rows) until the
-  // stack fits. A missing start time is the open recording, so it is newest and
-  // is never the first to go.
+  // Drop the oldest sessions (smallest start time, i.e. the top bands) until
+  // the stack fits. A missing start time is the open recording, so it is newest
+  // and is never the first to go.
   trim(max) {
     const limit = Math.max(1, Math.floor(Number(max) || 0));
     let dropped = 0;
@@ -140,7 +136,7 @@ export class D3Visualizer {
     return dropped;
   }
 
-  // The recording the DataManager currently has open; drives the "live" label.
+  // The recording the data layer currently has open; drives the "live" label.
   setLive(id) {
     this.liveId = id ?? null;
     this._render();
@@ -161,7 +157,9 @@ export class D3Visualizer {
     return this._svg ? this._svg.node().querySelectorAll('*').length : 0;
   }
 
-  // How many filled ridges are currently drawn (one per session).
+  // How many filled bands are currently drawn (one per session). The class name
+  // is kept from the ridgeline days because app.js and the browser checks read
+  // it; a band and a ridge are the same one-per-session mark.
   get ridgeCount() {
     return this._svg ? this._svg.node().querySelectorAll('.ridge-area').length : 0;
   }
@@ -169,9 +167,9 @@ export class D3Visualizer {
   // The parity hook both renderers expose so app.js can hand a browser check
   // one window.dashboard.debug() that answers the same questions in either
   // mode. Everything is read back from what this renderer actually drew: the
-  // fitted domain it is mapping values through, the draw order, the per-session
-  // stats and the fill color, and the largest ridge peak as a fraction of the
-  // row height.
+  // fitted domain it maps values through, the draw order, the per-session stats,
+  // the fill color, and the largest normalized value (max t), which is exactly
+  // what three.js reports as maxVertexHeight / maxHeight.
   debug() {
     const domain = this._domain
       ? { min: this._domain.min, max: this._domain.max }
@@ -200,15 +198,13 @@ export class D3Visualizer {
         color,
       };
     });
-    const maxFraction = this._rowHeightPx > 0
-      ? this._maxRidgePx / this._rowHeightPx
-      : 0;
+    const sampleLists = rows.map((slice) => slice.values || []);
     return {
       renderer: 'd3',
       domain,
       order: rows.map((slice) => slice.id),
       sessions,
-      heights: { maxFraction },
+      heights: { maxFraction: maxFraction(sampleLists, domain) },
     };
   }
 
@@ -218,9 +214,9 @@ export class D3Visualizer {
     this._svg = d3.select(this.container).append('svg')
       .attr('class', 'd3view')
       .attr('role', 'img')
-      .attr('aria-label', 'OBD sessions as a ridgeline density plot');
+      .attr('aria-label', 'OBD sessions over time');
     this._grid = this._svg.append('g').attr('class', 'grid');
-    this._ridges = this._svg.append('g').attr('class', 'ridges');
+    this._bands = this._svg.append('g').attr('class', 'ridges');
     this._axes = this._svg.append('g').attr('class', 'axes');
     this._labels = this._svg.append('g').attr('class', 'labels');
     this._hint = this._svg.append('text').attr('class', 'hint');
@@ -238,12 +234,13 @@ export class D3Visualizer {
     };
   }
 
-  // The density (and mean/color) for one slice, cached so a live update only
-  // recomputes the slice whose values changed; a domain change (signal switch,
-  // or a live slice widening the fitted window) invalidates every slice at
-  // once. The fill color comes from the session mean via the *fitted* domain,
-  // not the sensor range, so a session's hue differs and matches three.js.
-  _density(slice, grid, bandwidth, domainKey) {
+  // The plotted points (and mean/color) for one slice, cached so a live update
+  // only rebuilds the slice whose values changed; a domain change (signal
+  // switch, or a live slice widening the fitted window) invalidates every slice
+  // at once. x is the sample's position across the recording in [0, 1]; y is the
+  // raw value, normalized against the fitted domain at draw time. Non-finite
+  // samples are dropped so a sensor gap does not draw a spike to zero.
+  _points(slice, domainKey) {
     if (
       slice._cache
       && slice._cache.for === slice.values
@@ -251,7 +248,14 @@ export class D3Visualizer {
     ) {
       return slice._cache;
     }
-    const points = estimateDensity(slice.values, grid, bandwidth);
+    const finite = (slice.values || []).filter(
+      (v) => typeof v === 'number' && Number.isFinite(v)
+    );
+    const last = finite.length - 1;
+    const points = finite.map((value, i) => ({
+      x: last > 0 ? i / last : 0,
+      y: value,
+    }));
     const color = rgbString(meanColor(slice.values, this._domain));
     slice._cache = { for: slice.values, key: domainKey, points, color };
     return slice._cache;
@@ -264,14 +268,14 @@ export class D3Visualizer {
     this._svg.attr('width', width).attr('height', height);
 
     this._grid.selectAll('*').remove();
-    this._ridges.selectAll('*').remove();
+    this._bands.selectAll('*').remove();
     this._axes.selectAll('*').remove();
     this._labels.selectAll('*').remove();
     this._hint.text('').attr('display', 'none');
 
-    // Fit the x domain to the data (min/max over every visible sample, padded,
-    // with a minimum span, clamped to the sensor bounds) and round it to nice
-    // ticks -- the same fitDomain three.js uses for height and color.
+    // Fit the value domain to the data (min/max over every visible sample,
+    // padded, with a minimum span, clamped to the sensor bounds) and round it to
+    // nice ticks -- the same fitDomain three.js uses for height and color.
     if (this._domainDirty || !this._domain) {
       const lists = [];
       for (const slice of this.slices.values()) lists.push(slice.values);
@@ -280,58 +284,47 @@ export class D3Visualizer {
     this._domainDirty = false;
     const domain = this._domain;
 
-    // Reserve the top/bottom gutters, then stack the rows in what remains.
-    const topClear = TOP_CLEAR;
-    const bottomClear = BOTTOM_CLEAR;
-    const area = Math.max(1, innerH - topClear - bottomClear);
+    // Reserve the top/bottom gutters, then split what remains into the bands.
+    const area = Math.max(1, innerH - TOP_CLEAR - BOTTOM_CLEAR);
 
     const shift = `translate(${this.margin.left}, ${this.margin.top})`;
-    const ridgeShift = `translate(${this.margin.left}, ${this.margin.top + topClear})`;
+    const bandShift = `translate(${this.margin.left}, ${this.margin.top + TOP_CLEAR})`;
     this._grid.attr('transform', shift);
     this._axes.attr('transform', shift);
-    this._ridges.attr('transform', ridgeShift);
-    this._labels.attr('transform', ridgeShift);
+    this._bands.attr('transform', bandShift);
+    this._labels.attr('transform', bandShift);
 
-    // Newest first: rows[0] is the newest session (bottom, painted last).
+    // Newest first: rows[0] is the newest session (bottom band, painted last).
     const rows = sortNewestFirst([...this.slices.values()]);
-    const layout = ridgeLayout(rows.length || 1, area, OVERLAP);
-    const ridgeHeight = layout[0].ridgeHeight;
+    const bands = bandLayout(rows.length || 1, area);
 
-    const x = d3.scaleLinear().domain([domain.min, domain.max]).range([0, innerW]);
-    const grid = densityGrid({ min: domain.min, max: domain.max }, GRID_POINTS);
-    const bandwidth = bandwidthFor({ min: domain.min, max: domain.max });
+    // x is the position along the sample axis, [0, 1] -> the full width,
+    // exactly the stretch three.js applies with sampleValue(column, columns).
+    const x = d3.scaleLinear().domain([0, 1]).range([0, innerW]);
     const domainKey = `${domain.min}:${domain.max}`;
 
-    this._drawAxes(x, domain.ticks, innerW, innerH, topClear);
+    this._drawAxes(x, innerW, innerH, TOP_CLEAR);
 
     if (rows.length === 0) {
       this._drawEmpty(innerW, innerH);
       return;
     }
 
-    // A shared density max keeps every ridge on the same y-scale (the gallery's
-    // look): the tallest ridge fills the band, the rest stay proportional.
-    const caches = rows.map((slice) => this._density(slice, grid, bandwidth, domainKey));
-    const peak = sharedDensityPeak(caches.map((cache) => cache.points));
-
-    // Remember the drawn vertical scale so debug() can report the largest
-    // ridge peak as a fraction of the row height, computed from the render.
-    this._rowHeightPx = ridgeHeight;
-    this._maxRidgePx = peak > 0 && rows.length ? ridgeHeight : 0;
-
     // Draw rows back-to-front (oldest first, newest last) so the newest/live
-    // ridge paints over the ones behind it, and fade the back rows for depth.
+    // band paints over the ones behind it, and fade the back rows for depth.
+    const caches = rows.map((slice) => this._points(slice, domainKey));
     for (let i = rows.length - 1; i >= 0; i -= 1) {
-      this._drawRidge(rows[i], layout[i], caches[i], x, peak, ridgeHeight, ridgeOpacity(i, rows.length));
+      this._drawBand(rows[i], bands[i], caches[i], x, domain, ridgeOpacity(i, rows.length));
     }
-    this._drawLabels(rows, layout);
+    this._drawLabels(rows, bands);
   }
 
-  _drawRidge(slice, slot, cache, x, peak, ridgeHeight, opacity) {
-    const baseline = slot.baseline;
-    const group = this._ridges.append('g').attr('class', 'ridge').attr('data-id', slice.id);
+  _drawBand(slice, band, cache, x, domain, opacity) {
+    const { baseline, bandHeight } = band;
+    const yOf = (d) => baseline - normalizeValue(d.y, domain) * bandHeight;
+    const group = this._bands.append('g').attr('class', 'ridge').attr('data-id', slice.id);
 
-    // faint per-row baseline across the full width
+    // faint per-band baseline across the full width
     group.append('line')
       .attr('class', 'ridge-baseline')
       .attr('x1', 0).attr('x2', x.range()[1])
@@ -340,38 +333,35 @@ export class D3Visualizer {
       .attr('stroke-width', 1);
 
     const area = d3.area()
-      .curve(d3.curveBasis)
+      .curve(d3.curveMonotoneX)
       .x((d) => x(d.x))
       .y0(baseline)
-      .y1((d) => baseline - normaliseHeight(d.y, peak, ridgeHeight));
+      .y1(yOf);
 
     const line = d3.line()
-      .curve(d3.curveBasis)
+      .curve(d3.curveMonotoneX)
       .x((d) => x(d.x))
-      .y((d) => baseline - normaliseHeight(d.y, peak, ridgeHeight));
+      .y(yOf);
 
-    // filled ridge, colored by the session's mean value (shared heightToColor),
-    // opacity ramped front-to-back
+    // filled band, colored by the session mean (shared ramp), opacity ramped
+    // front-to-back
     group.append('path')
       .attr('class', 'ridge-area')
-      .attr('d', area(cache.points))
+      .attr('d', area(cache.points) || null)
       .attr('fill', cache.color)
       .attr('fill-opacity', opacity)
       .attr('stroke', 'none');
 
-    // thin bright top edge: only over the bump, so the flat zero-density tail
-    // does not read as a bright baseline. The faint baseline line above is the
-    // only mark across the empty span.
-    const edgePoints = cache.points.filter((d) => d.y > 1e-6);
+    // thin bright top edge along the value curve
     group.append('path')
       .attr('class', 'ridge-edge')
-      .attr('d', line(edgePoints))
+      .attr('d', line(cache.points) || null)
       .attr('fill', 'none')
       .attr('stroke', EDGE)
       .attr('stroke-width', 1);
   }
 
-  _drawLabels(rows, layout) {
+  _drawLabels(rows, bands) {
     // Rows top-to-bottom (oldest first) so the top duplicate keeps no suffix and
     // later same-minute sessions gain #2, #3, ...
     const display = [...rows].reverse();
@@ -381,7 +371,7 @@ export class D3Visualizer {
 
     for (let i = 0; i < rows.length; i += 1) {
       const slice = rows[i];
-      const baseline = layout[i].baseline;
+      const baseline = bands[i].baseline;
       const isLive = slice.id === this.liveId;
       const count = slice.values.length;
       const label = sessionLabel(slice.startedAt, count, isLive)
@@ -399,9 +389,10 @@ export class D3Visualizer {
     }
   }
 
-  _drawAxes(x, ticks, innerW, innerH, topClear) {
-    // vertical gridlines from the x axis, from the top gutter to the axis line
-    for (const tick of ticks) {
+  _drawAxes(x, innerW, innerH, topClear) {
+    // vertical gridlines marking the sample position, from the top gutter down
+    // to the axis line
+    for (const tick of X_TICKS) {
       this._grid.append('line')
         .attr('x1', x(tick)).attr('x2', x(tick))
         .attr('y1', topClear).attr('y2', innerH)
@@ -412,7 +403,12 @@ export class D3Visualizer {
     const xAxis = this._axes.append('g')
       .attr('class', 'x-axis')
       .attr('transform', `translate(0, ${innerH})`);
-    xAxis.call(d3.axisBottom(x).tickValues(ticks).tickSize(6));
+    xAxis.call(
+      d3.axisBottom(x)
+        .tickValues(X_TICKS)
+        .tickFormat((t) => `${Math.round(t * 100)}%`)
+        .tickSize(6)
+    );
     xAxis.selectAll('.domain').attr('stroke', AXIS);
     xAxis.selectAll('.tick line').attr('stroke', AXIS);
     xAxis.selectAll('.tick text').attr('fill', TEXT).attr('font-size', 10);

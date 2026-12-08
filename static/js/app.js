@@ -47,7 +47,7 @@ rendererSelect.value = renderMode;
 const hintEl = document.getElementById('hint');
 if (hintEl) {
   hintEl.innerHTML = renderMode === 'd3'
-    ? 'one ridge per recording &middot; signal value along the x axis'
+    ? 'one band per recording &middot; signal value over time'
     : 'one slice per recording &middot; drag to orbit, scroll to zoom';
 }
 

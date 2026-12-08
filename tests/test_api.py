@@ -242,3 +242,35 @@ def test_stop_twice_keeps_the_first_ended_at(client):
     second = client.post(f"/api/sessions/{started['id']}/stop").json()
 
     assert second["ended_at"] == first["ended_at"]
+
+
+# -- app factory ----------------------------------------------------------
+
+
+def test_the_app_streams_over_websocket(db):
+    """Behaviour, not route introspection: this FastAPI nests included routers."""
+    app = create_app(db=db)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "status"
+
+
+def test_the_app_serves_the_dashboard_from_the_static_directory(db, tmp_path):
+    (tmp_path / "index.html").write_text("<html><body>terrain</body></html>")
+
+    app = create_app(db=db, static_dir=tmp_path)
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert "terrain" in response.text
+
+
+def test_a_missing_static_directory_leaves_the_api_working(db, tmp_path):
+    app = create_app(db=db, static_dir=tmp_path / "not-created-yet")
+
+    with TestClient(app) as client:
+        response = client.get("/api/signals")
+
+    assert response.status_code == 200
+    assert len(response.json()) == 3

@@ -1,20 +1,63 @@
 // Bootstrap: build the scene, hydrate the stored sessions, then keep it live.
 //
 // The DOM lives here and only here. DataManager owns the HTTP/WebSocket
-// conversation and the terrain; this file binds the three controls to it and
-// turns frames into a status line.
+// conversation and the terrain; this file binds the controls to it, chooses
+// the renderer from the ?render= flag (three.js or the D3 view), and turns
+// frames into a status line.
 
 import { Dashboard3D } from './dashboard.js';
+import { D3Visualizer } from './d3view.js';
 import { DataManager } from './data.js';
 
 const canvas = document.getElementById('scene');
+const d3Scene = document.getElementById('d3-scene');
 const statusEl = document.getElementById('status');
 const signalSelect = document.getElementById('signal');
+const rendererSelect = document.getElementById('renderer');
 const stackInput = document.getElementById('max-stack');
 const recordButton = document.getElementById('record');
 
-const dashboard = new Dashboard3D(canvas);
-window.dashboard = dashboard; // devtools console, and the e2e hook
+const RENDER_STORAGE_KEY = 'obd.render';
+
+// ?render=d3|three wins, else the persisted choice, else three. Whatever is
+// chosen is persisted so a plain reload keeps the last renderer.
+function readRenderMode() {
+  const requested = new URLSearchParams(window.location.search).get('render');
+  if (requested === 'd3' || requested === 'three') {
+    localStorage.setItem(RENDER_STORAGE_KEY, requested);
+    return requested;
+  }
+  const stored = localStorage.getItem(RENDER_STORAGE_KEY);
+  if (stored === 'd3' || stored === 'three') return stored;
+  return 'three';
+}
+
+function applyRenderMode(mode) {
+  localStorage.setItem(RENDER_STORAGE_KEY, mode);
+  const params = new URLSearchParams(window.location.search);
+  params.set('render', mode);
+  const query = params.toString();
+  window.location.search = query ? `?${query}` : '';
+}
+
+const renderMode = readRenderMode();
+rendererSelect.value = renderMode;
+
+// The renderer behind the flag: three.js owns the canvas, D3 owns its own SVG
+// container. Both expose the same terrain surface DataManager drives.
+let terrain;
+if (renderMode === 'd3') {
+  d3Scene.hidden = false;
+  canvas.hidden = true;
+  terrain = new D3Visualizer(d3Scene);
+  window.d3view = terrain; // devtools console, and the browser check
+} else {
+  canvas.hidden = false;
+  d3Scene.hidden = true;
+  const dashboard = new Dashboard3D(canvas);
+  window.dashboard = dashboard; // devtools console, and the e2e hook
+  terrain = dashboard.terrain;
+}
 
 let manager = null;
 
@@ -63,6 +106,10 @@ function bindControls() {
     applyStatus('idle');
   });
 
+  rendererSelect.addEventListener('change', () => {
+    applyRenderMode(rendererSelect.value);
+  });
+
   stackInput.addEventListener('change', () => {
     // setMaxStack clamps, so echo the value the manager actually took.
     stackInput.value = manager.setMaxStack(stackInput.value);
@@ -94,7 +141,7 @@ async function main() {
   populateSignals(signals);
 
   manager = new DataManager({
-    terrain: dashboard.terrain,
+    terrain,
     signals,
     onStatus: applyStatus,
   });

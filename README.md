@@ -97,6 +97,24 @@ env -u PYTHONPATH uv run python scripts/e2e.py
 It deletes the recording it created (unless one was already open, which it
 leaves alone).
 
+## Renderer
+
+The frontend draws the same recorded sessions two ways. The default is
+`three`, the existing WebGL terrain. The alternate is `d3`, an SVG view with
+the same stacked-sessions behavior, the same signal selector, and the same
+height-to-color mapping plus dark axes, gridlines, a thin series line, and
+trailing averages. D3 itself is vendored and pinned at `static/js/vendor/`,
+so the dashboard stays fully offline.
+
+- URL param: `?render=d3` or `?render=three`.
+- Persisted in `localStorage` under the key `obd.render` (default `three`,
+  so existing links and the e2e hook are unchanged).
+- The HUD has a `renderer` select next to `signal` to switch modes.
+
+The `d3` mode is the offline/renderer-light fallback; both modes read the
+same `DataManager`, so recorded history and the live recording appear in
+either.
+
 ## Note on this shell
 
 This environment exports a `PYTHONPATH` pointing at a Hermes Python 3.14

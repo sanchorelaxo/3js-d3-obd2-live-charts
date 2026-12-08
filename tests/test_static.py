@@ -69,6 +69,25 @@ def test_the_scene_module_exports_the_dashboard():
     assert "OrbitControls" in source
 
 
+def test_d3_is_vendored_as_a_pinned_global_rather_than_a_cdn():
+    vendor = STATIC / "js" / "vendor" / "d3.v7.min.js"
+    assert vendor.stat().st_size > 200_000
+    assert "v7.9.0" in vendor.read_text()[:500]  # the header notes the exact version
+
+    html = read("index.html")
+    assert "vendor/d3.v7.min.js" in html
+
+
+def test_the_d3_view_exports_the_same_renderer_contract():
+    source = read("js/d3view.js")
+
+    assert re.search(r"export class D3Visualizer", source)
+    # height and color mean the same as three.js: the shared ramp is imported
+    assert "heightToColor" in source
+    for method in ("build", "update", "trim", "setRange", "invalidate"):
+        assert f"{method}(" in source, method
+
+
 @pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])
 def test_the_server_serves_the_dashboard_files(db, path):
     app = create_app(db=db, static_dir=STATIC)

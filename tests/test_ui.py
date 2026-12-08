@@ -33,8 +33,27 @@ def test_the_controls_are_reachable_without_a_mouse_only_path():
 
     # a <select> and a <button> are focusable; each needs an accessible name
     assert 'for="signal"' in html
+    assert 'for="renderer"' in html
     assert 'for="max-stack"' in html
     assert re.search(r"<button[^>]*>record", html)
+
+
+def test_the_renderer_select_names_both_modes():
+    html = (STATIC / "index.html").read_text()
+
+    assert re.search(r'<select[^>]+id="renderer"', html)
+    assert 'for="renderer"' in html
+    assert re.search(r'<option[^>]*value="three"', html)
+    assert re.search(r'<option[^>]*value="d3"', html)
+
+
+def test_app_js_reads_the_renderer_flag():
+    source = (STATIC / "js" / "app.js").read_text()
+
+    assert "obd.render" in source
+    assert "render" in source
+    assert "D3Visualizer" in source
+    assert "Dashboard3D" in source
 
 
 def test_app_js_wires_the_data_layer_to_the_controls():
@@ -59,6 +78,13 @@ def test_the_bootstrap_uses_the_vendored_modules_rather_than_a_cdn():
     assert not re.search(r"https?://", source)
 
 
+def test_index_still_loads_the_vendored_modules():
+    html = (STATIC / "index.html").read_text()
+
+    assert "js/vendor/three.module.js" in html
+    assert "js/vendor/d3.v7.min.js" in html
+
+
 def test_the_terrain_can_ask_for_a_redraw():
     """DataManager calls terrain.invalidate() after every batch of frames."""
     terrain = (STATIC / "js" / "terrain.js").read_text()
@@ -73,6 +99,22 @@ def test_the_data_layer_behaviour_suite_passes():
     """DataManager is plain JS, so its tests run for real under node."""
     result = subprocess.run(
         ["node", "--test", str(ROOT / "tests" / "test_data_manager.mjs")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "# fail 0" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_d3_view_geometry_suite_passes():
+    """The D3 projection math is plain JS, so its tests run for real under node."""
+    result = subprocess.run(
+        ["node", "--test", str(ROOT / "tests" / "test_d3view.mjs")],
         cwd=ROOT,
         capture_output=True,
         text=True,

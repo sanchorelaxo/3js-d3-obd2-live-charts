@@ -403,3 +403,63 @@ describe('DataManager recording controls', () => {
     assert.equal(manager.recordingId, 'open');
   });
 });
+
+describe('DataManager time axis', () => {
+  it('keeps each sample timestamp alongside its value on hydration', async () => {
+    const { manager } = makeManager();
+
+    await manager.hydrate();
+
+    assert.deepEqual(manager.timesFor('old'), [
+      Date.parse('2026-12-06T12:00:01+00:00'),
+      Date.parse('2026-12-06T12:00:02+00:00'),
+    ]);
+    assert.deepEqual(manager.valuesFor('old'), [1200, 1500]);
+  });
+
+  it('appends the frame timestamp alongside the live value', () => {
+    const { manager, scheduled } = makeManager();
+    manager.setRecording('live');
+
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: '2026-12-07T13:00:01+00:00', rpm: 900 });
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: '2026-12-07T13:00:02+00:00', rpm: 1100 });
+    scheduled.shift()();
+
+    assert.deepEqual(manager.timesFor('live'), [
+      Date.parse('2026-12-07T13:00:01+00:00'),
+      Date.parse('2026-12-07T13:00:02+00:00'),
+    ]);
+    assert.deepEqual(manager.valuesFor('live'), [900, 1100]);
+  });
+
+  it('keeps ts and values the same length when a frame carries no usable ts', () => {
+    const { manager, scheduled } = makeManager();
+    manager.setRecording('live');
+
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: 'not-a-time', rpm: 900 });
+    manager.handleFrame({ type: 'sample', session_id: 'live', rpm: 1100 });
+    scheduled.shift()();
+
+    assert.equal(manager.timesFor('live').length, 2);
+    assert.deepEqual(manager.timesFor('live'), [null, null]);
+    assert.deepEqual(manager.valuesFor('live'), [900, 1100]);
+  });
+
+  it('keeps a timestamp for a frame whose value is missing', () => {
+    const { manager, scheduled } = makeManager();
+    manager.handleFrame({ session_id: 'live', rpm: null });
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: '2026-12-07T12:00:00Z' });
+
+    assert.deepEqual(manager.timesFor('live'), [Date.parse('2026-12-07T12:00:00Z')]);
+  });
+
+  it('loads a second signal with its own timestamps when the signal changes', async () => {
+    const { manager } = makeManager();
+    await manager.hydrate();
+
+    await manager.setSignal('speed');
+
+    assert.equal(manager.timesFor('old').length, manager.valuesFor('old').length);
+    assert.deepEqual(manager.valuesFor('old'), [60]);
+  });
+});

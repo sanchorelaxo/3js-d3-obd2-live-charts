@@ -17,14 +17,18 @@ import {
   disambiguateLabels,
   formatHm,
   heightToColor,
+  latestTs,
   maxFraction,
   meanColor,
   meanOf,
   normalizeValue,
+  parseTs,
   ridgeOpacity,
   sessionLabel,
   sortNewestFirst,
   startedAtKey,
+  trimToWindow,
+  windowStart,
 } from '../static/js/d3project.js';
 import {
   fitDomain,
@@ -307,5 +311,115 @@ describe('ridgeOpacity (front-to-back depth cue)', () => {
 
   it('a single ridge stays fully in front', () => {
     assertClose(ridgeOpacity(0, 1), FRONT_OPACITY);
+  });
+});
+
+// -- rolling window ----------------------------------------------------------
+
+describe('parseTs (ISO timestamp -> epoch ms)', () => {
+  it('parses an ISO string the server sent', () => {
+    assert.equal(parseTs('2026-12-07T12:00:00+00:00'), Date.parse('2026-12-07T12:00:00+00:00'));
+    assert.equal(parseTs('2026-12-07T12:00:00Z'), Date.parse('2026-12-07T12:00:00Z'));
+  });
+
+  it('turns anything unparseable into null rather than NaN', () => {
+    assert.equal(parseTs('t1'), null);
+    assert.equal(parseTs(''), null);
+    assert.equal(parseTs(null), null);
+    assert.equal(parseTs(undefined), null);
+    assert.equal(parseTs({}), null);
+  });
+
+  it('passes a finite epoch-ms number through and rejects a non-finite one', () => {
+    assert.equal(parseTs(1700000000000), 1700000000000);
+    assert.equal(parseTs(Number.NaN), null);
+    assert.equal(parseTs(Infinity), null);
+  });
+});
+
+describe('latestTs (a session latest sample time)', () => {
+  it('returns the largest finite timestamp', () => {
+    assert.equal(latestTs([1000, 3000, 2000]), 3000);
+  });
+
+  it('ignores the null time slots a sensor gap leaves behind', () => {
+    assert.equal(latestTs([null, 500, null, 200]), 500);
+  });
+
+  it('is null when there is no time axis at all', () => {
+    assert.equal(latestTs([]), null);
+    assert.equal(latestTs([null, null]), null);
+    assert.equal(latestTs(undefined), null);
+  });
+});
+
+describe('windowStart (left edge of the rolling window)', () => {
+  it('is the latest sample minus the window, in ms', () => {
+    assert.equal(windowStart(100000, 60), 40000);
+    assert.equal(windowStart(100000, 0.5), 99500);
+  });
+
+  it('is null when there is no latest sample to hang the window on', () => {
+    assert.equal(windowStart(null, 60), null);
+  });
+});
+
+describe('trimToWindow (the trailing slice both renderers draw)', () => {
+  const series = {
+    ts: [0, 10000, 20000, 30000, 40000],
+    values: [1, 2, 3, 4, 5],
+  };
+
+  it('keeps only the samples inside the window, pair intact', () => {
+    const trimmed = trimToWindow(series, 20);
+
+    assert.deepEqual(trimmed.ts, [20000, 30000, 40000]);
+    assert.deepEqual(trimmed.values, [3, 4, 5]);
+  });
+
+  it('keeps ts and values the same length, null samples included', () => {
+    const withGap = { ts: [0, 10, 20, 30], values: [null, 2, null, 4] };
+
+    const trimmed = trimToWindow(withGap, 20);
+
+    assert.equal(trimmed.ts.length, trimmed.values.length);
+    assert.deepEqual(trimmed.values, [null, 2, null, 4]);
+  });
+
+  it('keeps duplicate timestamps together instead of splitting the pair', () => {
+    const dup = { ts: [0, 50000, 50000, 100000], values: [1, 2, 3, 4] };
+
+    const trimmed = trimToWindow(dup, 60);
+
+    assert.deepEqual(trimmed.ts, [50000, 50000, 100000]);
+    assert.deepEqual(trimmed.values, [2, 3, 4]);
+  });
+
+  it('returns the whole series when it is shorter than the window', () => {
+    const trimmed = trimToWindow(series, 600);
+
+    assert.deepEqual(trimmed.ts, series.ts);
+    assert.deepEqual(trimmed.values, series.values);
+  });
+
+  it('returns the whole series for a null window (all-time mode)', () => {
+    const trimmed = trimToWindow(series, null);
+
+    assert.deepEqual(trimmed.ts, series.ts);
+    assert.deepEqual(trimmed.values, series.values);
+  });
+
+  it('never reorders a non-monotonic time list, it only filters', () => {
+    const jumpy = { ts: [0, 30000, 10000, 40000], values: [1, 2, 3, 4] };
+
+    const trimmed = trimToWindow(jumpy, 20);
+
+    assert.deepEqual(trimmed.ts, [30000, 40000]);
+    assert.deepEqual(trimmed.values, [2, 4]);
+  });
+
+  it('survives an empty or missing series', () => {
+    assert.deepEqual(trimToWindow({ ts: [], values: [] }, 60), { ts: [], values: [] });
+    assert.deepEqual(trimToWindow(undefined, 60), { ts: [], values: [] });
   });
 });

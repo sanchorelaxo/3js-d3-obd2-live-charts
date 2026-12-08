@@ -111,6 +111,69 @@ export function bandLayout(count, height) {
   return bands;
 }
 
+// -- rolling window ----------------------------------------------------------
+
+// A sample's timestamp as epoch-ms, or null when there is nothing usable to
+// parse (a missing ts on an old frame, a hand-written test frame). The ISO
+// string comes from the server; a number is already epoch-ms. Never NaN: the
+// renderers compare these against the window edge, and NaN would silently drop
+// every point from the chart.
+export function parseTs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value === '') return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// The newest moment a session has: the max finite timestamp, or null when the
+// session has no time axis at all. This is the right edge of a rolling window.
+export function latestTs(ts) {
+  let latest = null;
+  for (const t of ts || []) {
+    if (typeof t === 'number' && Number.isFinite(t) && (latest === null || t > latest)) {
+      latest = t;
+    }
+  }
+  return latest;
+}
+
+// The left edge of a rolling window: `seconds` before the newest sample, in ms.
+// A session with no samples has no window, so this is null.
+export function windowStart(latest, seconds) {
+  if (latest === null || !Number.isFinite(latest)) return null;
+  if (!Number.isFinite(seconds)) return latest;
+  return latest - seconds * 1000;
+}
+
+// The trailing slice of one series that a rolling window shows: the samples at
+// or after `latest - seconds*1000`. `ts` and `values` are parallel arrays and
+// stay parallel -- a null value still occupies its time slot, so a sensor gap
+// does not shift the rest of the line left.
+//
+// This is a filter, never a reorder: a duplicate or non-monotonic `ts` (the
+// sample index is deliberately non-unique) keeps its input order. A null or
+// non-finite window, or a series shorter than the window, returns the whole
+// series unchanged.
+export function trimToWindow(series, seconds) {
+  const ts = series?.ts || [];
+  const values = series?.values || [];
+  if (!Number.isFinite(seconds)) return { ts, values };
+
+  const start = windowStart(latestTs(ts), seconds);
+  if (start === null) return { ts, values };
+
+  const keptTs = [];
+  const keptValues = [];
+  for (let i = 0; i < ts.length; i += 1) {
+    const t = ts[i];
+    if (typeof t === 'number' && Number.isFinite(t) && t >= start) {
+      keptTs.push(t);
+      keptValues.push(values[i] ?? null);
+    }
+  }
+  return { ts: keptTs, values: keptValues };
+}
+
 // -- color (kept in sync with terrain.js) ------------------------------------
 
 // Blue (low, t=0) to red (high, t=1). This is the same ramp terrain.js uses

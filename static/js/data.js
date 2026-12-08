@@ -1,10 +1,16 @@
 // Data: REST hydration, the /ws stream, and the batching that keeps the
 // renderer out of the message path.
 //
+// It also owns the view window: every sample keeps its timestamp, and in
+// rolling mode the series handed to the renderers is trimmed to the last N
+// seconds. Trimming here, once, is what keeps both renderers drawing the same
+// samples -- a renderer never decides on its own what is visible.
+//
 // Nothing here imports three.js or touches the DOM: the terrain, the API, the
-// socket and the scheduler are all injected, so the whole module runs under
-// `node --test`. app.js is the only file that knows about a browser.
+// socket, the scheduler and the storage are all injected, so the whole module
+// runs under `node --test`. app.js is the only file that knows about a browser.
 
+import { parseTs, trimToWindow } from './d3project.js';
 export const DEFAULT_MAX_STACK = 6;
 
 // A stack of 0 slices shows nothing and a stack of 2.5 slices does not exist.
@@ -78,7 +84,9 @@ export class DataManager {
     this.recordingId = null;
     this.offline = false;
 
-    // id -> { startedAt, values: { signalKey: number[] } }
+    // id -> { startedAt, ts: { signalKey: number[] }, values: { signalKey: number[] } }
+    // ts[i] is the epoch-ms of values[key][i]; the two arrays are the same
+    // length by construction, so a gap still holds its place on the axis.
     this.series = new Map();
     this._dirty = new Set();
     this._pending = false;
@@ -91,6 +99,14 @@ export class DataManager {
     const series = this.series.get(id);
     if (!series) return [];
     return series.values[this.signalKey] ?? [];
+  }
+
+  // The time axis that belongs to valuesFor(id): the same length, the same
+  // order, the same window.
+  timesFor(id) {
+    const series = this.series.get(id);
+    if (!series) return [];
+    return series.ts?.[this.signalKey] ?? [];
   }
 
   rangeFor(key = this.signalKey) {
@@ -172,7 +188,9 @@ export class DataManager {
       this.setRecording(id);
     }
     const series = this.series.get(id);
+    const times = (series.ts[this.signalKey] ||= []);
     const values = (series.values[this.signalKey] ||= []);
+    times.push(parseTs(frame.ts));
     values.push(finiteOrNull(frame[this.signalKey]));
 
     this._dirty.add(id);
@@ -273,7 +291,7 @@ export class DataManager {
 
   _remember(id, startedAt = null) {
     if (!this.series.has(id)) {
-      this.series.set(id, { startedAt: startedAt ?? null, values: {} });
+      this.series.set(id, { startedAt: startedAt ?? null, ts: {}, values: {} });
     }
     return this.series.get(id);
   }
@@ -285,6 +303,7 @@ export class DataManager {
     const values = (points || []).map((point) => finiteOrNull(point.value));
     const series = this._remember(id);
     series.values[key] = values;
+    series.ts[key] = (points || []).map((point) => parseTs(point.ts));
     return values;
   }
 }

@@ -12,6 +12,7 @@ import { describe, it } from 'node:test';
 
 import {
   DEFAULT_MAX_STACK,
+  DEFAULT_WINDOW_SECONDS,
   DataManager,
   clampMaxStack,
   findSignal,
@@ -51,8 +52,10 @@ function fakeTerrain() {
       this.built.push(options);
       return options;
     },
-    update(id, values) {
-      this.updates.push({ id, values: [...values] });
+    // The real surface is update(id, values, times): the renderer needs the
+    // time axis that belongs to these values, not just the values.
+    update(id, values, times = []) {
+      this.updates.push({ id, values: [...values], times: [...times] });
     },
     remove(id) {
       this.removed.push(id);
@@ -168,6 +171,7 @@ describe('DataManager hydration', () => {
     assert.deepEqual(terrain.built[0], {
       id: 'new',
       startedAt: '2026-12-07T12:00:00+00:00',
+      times: [Date.parse('2026-12-07T12:00:01+00:00')],
       values: [800],
       front: true,
     });
@@ -219,7 +223,11 @@ describe('DataManager live frames', () => {
     scheduled.shift()();
 
     assert.equal(terrain.updates.length, 1);
-    assert.deepEqual(terrain.updates[0], { id: 'live', values: [900, 1100, 1300] });
+    assert.deepEqual(terrain.updates[0], {
+      id: 'live',
+      values: [900, 1100, 1300],
+      times: [null, null, null],
+    });
     assert.equal(terrain.invalidations, drawn + 1, 'one redraw request for the whole batch');
   });
 
@@ -228,7 +236,9 @@ describe('DataManager live frames', () => {
 
     manager.handleFrame({ type: 'sample', session_id: 'live', ts: 't1', rpm: 700 });
 
-    assert.deepEqual(terrain.built, [{ id: 'live', startedAt: null, values: [], front: true }]);
+    assert.deepEqual(terrain.built, [
+      { id: 'live', startedAt: null, times: [], values: [], front: true },
+    ]);
   });
 
   it('ignores samples when nothing is being recorded', () => {
@@ -366,7 +376,7 @@ describe('DataManager recording controls', () => {
     assert.ok(api.calls.includes('POST /api/sessions/start'), api.calls.join(', '));
     assert.equal(manager.recordingId, 'live');
     assert.deepEqual(terrain.built, [
-      { id: 'live', startedAt: '2026-12-07T13:00:00+00:00', values: [], front: true },
+      { id: 'live', startedAt: '2026-12-07T13:00:00+00:00', times: [], values: [], front: true },
     ]);
     assert.deepEqual(statuses, ['recording']);
   });
@@ -461,5 +471,168 @@ describe('DataManager time axis', () => {
 
     assert.equal(manager.timesFor('old').length, manager.valuesFor('old').length);
     assert.deepEqual(manager.valuesFor('old'), [60]);
+  });
+});
+
+describe('DataManager rolling window', () => {
+  // 12:00:00 -> 12:00:05 in one-second steps, so a 3s window keeps the tail.
+  const T0 = Date.parse('2026-12-06T12:00:00+00:00');
+  const at = (seconds) => new Date(T0 + seconds * 1000).toISOString();
+  const LONG = {
+    'old:rpm': [0, 1, 2, 3, 4, 5].map((s) => ({ ts: at(s), value: 1000 + s })),
+  };
+
+  function memoryStorage(initial = {}) {
+    const store = new Map(Object.entries(initial));
+    return {
+      store,
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(String(key), String(value)),
+    };
+  }
+
+  it('starts in all-time with the default window', () => {
+    const { manager } = makeManager();
+
+    assert.equal(manager.mode, 'all-time');
+    assert.equal(manager.windowSeconds, DEFAULT_WINDOW_SECONDS);
+  });
+
+  it('reads the persisted mode and window, ignoring junk', () => {
+    const storage = memoryStorage({ 'obd.mode': 'rolling', 'obd.windowSeconds': '120' });
+    const { manager } = makeManager({ options: { storage } });
+
+    assert.equal(manager.mode, 'rolling');
+    assert.equal(manager.windowSeconds, 120);
+
+    const { manager: junk } = makeManager({
+      options: { storage: memoryStorage({ 'obd.mode': 'squiggle', 'obd.windowSeconds': 'soon' }) },
+    });
+    assert.equal(junk.mode, 'all-time');
+    assert.equal(junk.windowSeconds, DEFAULT_WINDOW_SECONDS);
+  });
+
+  it('shows the whole series in all-time mode', async () => {
+    const { manager } = makeManager({ api: fakeApi({ series: LONG }) });
+
+    await manager.hydrate();
+
+    assert.deepEqual(manager.valuesFor('old'), [1000, 1001, 1002, 1003, 1004, 1005]);
+    assert.equal(manager.timesFor('old').length, 6);
+  });
+
+  it('shows only the last N seconds in rolling mode', async () => {
+    const { manager } = makeManager({ api: fakeApi({ series: LONG }) });
+    await manager.hydrate();
+
+    manager.setMode('rolling');
+    manager.setWindow(3);
+
+    // 1 Hz samples, so a 3s window ending on 12:00:05 starts at 12:00:02.
+    assert.deepEqual(manager.valuesFor('old'), [1002, 1003, 1004, 1005]);
+    assert.deepEqual(manager.timesFor('old'), [2, 3, 4, 5].map((s) => Date.parse(at(s))));
+  });
+
+  it('pins the window to each session own latest sample, not a shared clock', async () => {
+    // 'new' is a day after 'old'; both must end at their own last sample.
+    const series = {
+      'new:rpm': [0, 1, 2].map((s) => ({
+        ts: new Date(Date.parse('2026-12-07T12:00:00+00:00') + s * 1000).toISOString(),
+        value: 800 + s,
+      })),
+      'old:rpm': [0, 1, 2].map((s) => ({ ts: at(s), value: 1200 + s })),
+    };
+    const { manager } = makeManager({ api: fakeApi({ series }) });
+    await manager.hydrate();
+
+    manager.setMode('rolling');
+    manager.setWindow(0.5);
+
+    assert.deepEqual(manager.valuesFor('new'), [802]);
+    assert.deepEqual(manager.valuesFor('old'), [1202]);
+  });
+
+  it('keeps the sensor range untouched when only the window changes', async () => {
+    const { manager, terrain } = makeManager({ api: fakeApi({ series: LONG }) });
+    await manager.hydrate();
+    terrain.ranges.length = 0;
+
+    manager.setMode('rolling');
+
+    assert.deepEqual(terrain.ranges, []);
+  });
+
+  it('republishes every slice and redraws once when the mode or window changes', async () => {
+    const { manager, terrain } = makeManager({ api: fakeApi({ series: LONG }) });
+    await manager.hydrate();
+    terrain.updates.length = 0;
+    const drawn = terrain.invalidations;
+
+    manager.setMode('rolling');
+    assert.equal(terrain.updates.length, 2, 'one update per slice, both sessions republished');
+    const repainted = terrain.updates.find((update) => update.id === 'old');
+    assert.deepEqual(repainted.values, [1000, 1001, 1002, 1003, 1004, 1005], '6s of data fit in the 60s default');
+
+    manager.setWindow(3);
+    assert.equal(terrain.updates.length, 4);
+    const narrowed = terrain.updates[terrain.updates.length - 1];
+    assert.deepEqual(narrowed.values, [1002, 1003, 1004, 1005]);
+    assert.equal(terrain.invalidations, drawn + 2);
+  });
+
+  it('persists the mode and window the way the renderer choice is persisted', async () => {
+    const storage = memoryStorage();
+    const { manager } = makeManager({ options: { storage } });
+    await manager.hydrate();
+
+    manager.setMode('rolling');
+    manager.setWindow(300);
+
+    assert.equal(storage.getItem('obd.mode'), 'rolling');
+    assert.equal(storage.getItem('obd.windowSeconds'), '300');
+  });
+
+  it('refuses a mode it does not know and keeps the current one', () => {
+    const { manager, terrain } = makeManager();
+
+    assert.equal(manager.setMode('turbo'), 'all-time');
+    assert.equal(manager.mode, 'all-time');
+    assert.deepEqual(terrain.updates, []);
+  });
+
+  it('clamps a junk window instead of trimming to nothing', () => {
+    const { manager } = makeManager();
+    manager.setMode('rolling');
+
+    assert.equal(manager.setWindow('soon'), DEFAULT_WINDOW_SECONDS);
+    assert.equal(manager.setWindow(-5), DEFAULT_WINDOW_SECONDS);
+    assert.equal(manager.setWindow(0), DEFAULT_WINDOW_SECONDS);
+    assert.equal(manager.setWindow('45'), 45);
+  });
+
+  it('hands the same windowed pair to the terrain on a live frame', async () => {
+    const { manager, terrain, scheduled } = makeManager({ api: fakeApi({ series: LONG }) });
+    await manager.hydrate();
+    manager.setMode('rolling');
+    manager.setWindow(2);
+    manager.setRecording('old');
+
+    manager.handleFrame({ type: 'sample', session_id: 'old', ts: at(6), rpm: 1006 });
+    scheduled.shift()();
+
+    const last = terrain.updates[terrain.updates.length - 1];
+    assert.deepEqual(last.values, [1004, 1005, 1006]);
+    assert.deepEqual(last.times, [4, 5, 6].map((s) => Date.parse(at(s))));
+  });
+
+  it('gives the terrain the time axis on hydration and signal changes', async () => {
+    const { manager, terrain } = makeManager({ api: fakeApi({ series: LONG }) });
+    await manager.hydrate();
+
+    assert.equal(terrain.built[0].times.length, terrain.built[0].values.length);
+
+    await manager.setSignal('speed');
+    const last = terrain.updates[terrain.updates.length - 1];
+    assert.equal(last.times.length, last.values.length);
   });
 });

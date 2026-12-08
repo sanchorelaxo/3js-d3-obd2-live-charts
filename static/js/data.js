@@ -13,6 +13,37 @@
 import { parseTs, trimToWindow } from './d3project.js';
 export const DEFAULT_MAX_STACK = 6;
 
+// The window control. "all-time" is the dashboard as it was; "rolling" keeps
+// only the last `windowSeconds` of every session, each pinned to its own
+// newest sample so no two sessions share a wall clock.
+export const MODES = ['all-time', 'rolling'];
+export const DEFAULT_MODE = 'all-time';
+export const DEFAULT_WINDOW_SECONDS = 60;
+export const MODE_STORAGE_KEY = 'obd.mode';
+export const WINDOW_STORAGE_KEY = 'obd.windowSeconds';
+
+// Anything that is not a mode we know keeps the fallback: a stale key from a
+// renamed mode must not leave the dashboard in a state it cannot draw.
+export function clampMode(raw, fallback = DEFAULT_MODE) {
+  return MODES.includes(raw) ? raw : fallback;
+}
+
+// A window is a positive number of seconds. Junk, zero and negatives fall back
+// rather than trimming the series to nothing.
+export function clampWindow(raw, fallback = DEFAULT_WINDOW_SECONDS) {
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
+}
+
+// The browser's localStorage, or nothing outside a browser (`node --test`).
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // A stack of 0 slices shows nothing and a stack of 2.5 slices does not exist.
 // Junk in the input means "keep the default", not "clear the display".
 export function clampMaxStack(raw, fallback = DEFAULT_MAX_STACK) {
@@ -71,6 +102,7 @@ export class DataManager {
     socketFactory = defaultSocketFactory,
     onStatus = () => {},
     schedule = defaultSchedule,
+    storage = defaultStorage(),
   } = {}) {
     this.terrain = terrain;
     this.signals = signals;
@@ -81,6 +113,9 @@ export class DataManager {
 
     this.signalKey = signals[0]?.key ?? 'rpm';
     this.maxStack = DEFAULT_MAX_STACK;
+    this.storage = storage;
+    this.mode = clampMode(storage?.getItem(MODE_STORAGE_KEY));
+    this.windowSeconds = clampWindow(storage?.getItem(WINDOW_STORAGE_KEY));
     this.recordingId = null;
     this.offline = false;
 
@@ -96,17 +131,27 @@ export class DataManager {
   // -- reads -------------------------------------------------------------
 
   valuesFor(id) {
-    const series = this.series.get(id);
-    if (!series) return [];
-    return series.values[this.signalKey] ?? [];
+    return this._windowed(id).values;
   }
 
   // The time axis that belongs to valuesFor(id): the same length, the same
   // order, the same window.
   timesFor(id) {
+    return this._windowed(id).ts;
+  }
+
+  // The (ts, values) pair for the current signal, already trimmed to the view
+  // window. Both renderers read their data through here, so neither can decide
+  // on its own what is visible and drift from the other.
+  _windowed(id) {
     const series = this.series.get(id);
-    if (!series) return [];
-    return series.ts?.[this.signalKey] ?? [];
+    if (!series) return { ts: [], values: [] };
+    const pair = {
+      ts: series.ts?.[this.signalKey] ?? [],
+      values: series.values[this.signalKey] ?? [],
+    };
+    if (this.mode !== 'rolling') return pair;
+    return trimToWindow(pair, this.windowSeconds);
   }
 
   rangeFor(key = this.signalKey) {
@@ -120,14 +165,16 @@ export class DataManager {
     const sessions = await this.api.getJSON(`/api/sessions?limit=${this.maxStack}`);
 
     for (const session of sessions) {
-      const values = await this._load(session.id, this.signalKey);
+      await this._load(session.id, this.signalKey);
       this._remember(session.id, session.started_at);
       // Newest first, each pushed to the front: the last built sits nearest
-      // the camera, which is the newest session.
+      // the camera, which is the newest session. The pair handed over is the
+      // windowed one, so a reload in rolling mode opens already trimmed.
       this.terrain.build({
         id: session.id,
         startedAt: session.started_at,
-        values,
+        times: this.timesFor(session.id),
+        values: this.valuesFor(session.id),
         front: true,
       });
     }
@@ -212,7 +259,7 @@ export class DataManager {
     const ids = [...this._dirty];
     this._dirty.clear();
     for (const id of ids) {
-      this.terrain.update(id, this.valuesFor(id));
+      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
     }
     this.terrain.invalidate();
     return ids.length;
@@ -237,12 +284,40 @@ export class DataManager {
         series.values[key] = await this._load(id, key);
       }
     }
-    for (const [id, series] of this.series) {
-      this.terrain.update(id, series.values[key]);
+    for (const id of this.series.keys()) {
+      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
     }
     this.terrain.setRange({ min: signal.min, max: signal.max });
     this.terrain.invalidate();
     return key;
+  }
+
+  // Switch between the whole history and the rolling window. The renderers are
+  // republished from the trimmed series rather than re-reading anything: the
+  // data they already hold is enough, and a republish keeps both of them
+  // starting from the same samples as the data layer.
+  setMode(mode) {
+    if (!MODES.includes(mode)) return this.mode;
+    this.mode = mode;
+    this.storage?.setItem(MODE_STORAGE_KEY, mode);
+    this._applyWindow();
+    return this.mode;
+  }
+
+  // The window length in seconds. Anything unusable falls back to the default
+  // instead of trimming the series away.
+  setWindow(seconds) {
+    this.windowSeconds = clampWindow(seconds, DEFAULT_WINDOW_SECONDS);
+    this.storage?.setItem(WINDOW_STORAGE_KEY, String(this.windowSeconds));
+    this._applyWindow();
+    return this.windowSeconds;
+  }
+
+  _applyWindow() {
+    for (const id of this.series.keys()) {
+      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
+    }
+    this.terrain.invalidate();
   }
 
   setMaxStack(raw) {
@@ -262,7 +337,7 @@ export class DataManager {
     if (!this.series.has(id)) {
       this._remember(id, startedAt);
       // A new recording becomes the front-most slice and grows from empty.
-      this.terrain.build({ id, startedAt, values: [], front: true });
+      this.terrain.build({ id, startedAt, times: [], values: [], front: true });
       this.terrain.trim(this.maxStack);
     } else if (startedAt && !this.series.get(id).startedAt) {
       this.series.get(id).startedAt = startedAt;

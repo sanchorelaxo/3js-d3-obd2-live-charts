@@ -161,8 +161,9 @@ The same toolbar carries how much history to show:
 
 - `mode`: `all-time` (the whole recording, the default) or `rolling`.
 - `window`: the seconds a rolling window keeps, 5 to 86400 (default 60). The
-  field is hidden in `all-time`, and a typed value outside its range falls back
-  to the default rather than emptying the chart.
+  field is hidden in `all-time`, and a typed value outside its range is clamped
+  to the nearest bound (a non-positive or junk value falls back to the default)
+  rather than emptying the chart.
 - Persisted under `obd.mode` and `obd.windowSeconds`. Both writes are best
   effort: the view is republished first, so a browser that refuses to store
   (a private window, a full quota) still shows the change.

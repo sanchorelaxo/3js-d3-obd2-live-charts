@@ -35,13 +35,19 @@ export function clampMode(raw, fallback = DEFAULT_MODE) {
 }
 
 // A window is a whole number of seconds inside the range the control offers.
-// Junk, zero, negatives and anything outside that range fall back rather than
-// trimming the series to nothing or squeezing the axis onto its right edge.
+// A positive number outside that range is clamped to the nearest bound, not
+// discarded: someone typing 99999999 is asking for all the history there is,
+// and the maximum answers that, while the default silently overrides them. Only
+// input that names no window at all falls back -- junk, a cleared field (whose
+// Number('') is 0) and anything not positive -- because there is nothing there
+// to round or clamp.
 export function clampWindow(raw, fallback = DEFAULT_WINDOW_SECONDS) {
   const seconds = Number(raw);
-  if (!Number.isFinite(seconds)) return fallback;
-  if (seconds < MIN_WINDOW_SECONDS || seconds > MAX_WINDOW_SECONDS) return fallback;
-  return seconds;
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
+  const bounded = Math.min(MAX_WINDOW_SECONDS, Math.max(MIN_WINDOW_SECONDS, seconds));
+  // The field is `step=5` but not restricted to multiples of it, so 7.5 is a
+  // value a person can type; the window is a whole number of seconds.
+  return Math.round(bounded);
 }
 
 // The browser's localStorage, or nothing outside a browser (`node --test`).
@@ -318,8 +324,9 @@ export class DataManager {
     return this.mode;
   }
 
-  // The window length in seconds. Anything unusable falls back to the default
-  // instead of trimming the series away.
+  // The window length in seconds. A positive number outside the range is
+  // clamped to the bound the control offers; only input that names no window at
+  // all falls back to the default.
   setWindow(seconds) {
     this.windowSeconds = clampWindow(seconds, DEFAULT_WINDOW_SECONDS);
     this._applyWindow();

@@ -587,17 +587,36 @@ describe('clampWindow (a window the control can actually offer)', () => {
     assert.equal(clampWindow(MAX_WINDOW_SECONDS), MAX_WINDOW_SECONDS);
   });
 
-  it('falls back rather than trimming the series to nothing', () => {
+  it('clamps a window under the minimum up to it', () => {
     // The window is a number input, so a typed 1 arrives unrounded. A window
     // under the minimum leaves one sample, and one point is not a line: the d3
-    // band goes blank while three.js still draws a column.
-    for (const raw of [1, 0.5, -5, 0, 'soon', '', null, undefined, NaN, Infinity]) {
-      assert.equal(clampWindow(raw), DEFAULT_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
+    // band goes blank while three.js still draws a column. Someone asking for
+    // one second wants as little history as the control offers, so they get the
+    // minimum -- not the default, which is twelve times longer than they asked.
+    for (const raw of [1, 0.5, '2', MIN_WINDOW_SECONDS - 0.4]) {
+      assert.equal(clampWindow(raw), MIN_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
     }
   });
 
-  it('falls back rather than letting the axis collapse onto the right edge', () => {
+  it('clamps a window past the maximum down to it', () => {
+    // The axis collapses onto its right edge beyond the maximum, but the ask is
+    // still "as much history as there is": the maximum answers it, the default
+    // silently ignores it.
     for (const raw of [MAX_WINDOW_SECONDS + 1, 1e9, '99999999']) {
+      assert.equal(clampWindow(raw), MAX_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
+    }
+  });
+
+  it('rounds a fractional window to the whole second the control shows', () => {
+    assert.equal(clampWindow(7.5), 8);
+    assert.equal(clampWindow(300.2), 300);
+  });
+
+  it('keeps the default when the input names no window at all', () => {
+    // Nothing here is a window: a cleared or empty field (Number('') is 0),
+    // text, or a number that is not positive. Guessing one would trim the
+    // series to a length nobody asked for.
+    for (const raw of [-5, 0, -0.5, 'soon', '', null, undefined, NaN, Infinity]) {
       assert.equal(clampWindow(raw), DEFAULT_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
     }
   });
@@ -754,14 +773,14 @@ describe('DataManager rolling window', () => {
     assert.deepEqual(terrain.updates, []);
   });
 
-  it('clamps a junk window instead of trimming to nothing', () => {
+  it('keeps the default for a junk window and clamps a real one', () => {
     const { manager } = makeManager();
     manager.setMode('rolling');
 
     assert.equal(manager.setWindow('soon'), DEFAULT_WINDOW_SECONDS);
     assert.equal(manager.setWindow(-5), DEFAULT_WINDOW_SECONDS);
     assert.equal(manager.setWindow(0), DEFAULT_WINDOW_SECONDS);
-    assert.equal(manager.setWindow(1), DEFAULT_WINDOW_SECONDS);
+    assert.equal(manager.setWindow(1), MIN_WINDOW_SECONDS);
     assert.equal(manager.setWindow('45'), 45);
   });
 

@@ -82,7 +82,7 @@ def test_the_d3_view_exports_the_same_renderer_contract():
     source = read("js/d3view.js")
 
     assert re.search(r"export class D3Visualizer", source)
-    # The ridgeline fill shares three.js's color ramp: d3view colors by the
+    # The band fill shares three.js's color ramp: d3view colors by the
     # session mean through meanColor, which wraps the same heightToColor.
     assert "meanColor" in source
     assert "bandLayout" in source

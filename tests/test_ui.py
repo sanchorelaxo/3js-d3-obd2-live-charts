@@ -107,7 +107,7 @@ def test_the_terrain_can_ask_for_a_redraw():
 def test_both_renderers_stack_the_newest_session_in_front():
     """One ordering rule, shared: neither renderer may sort slices on its own.
 
-    The nearest ribbon (three.js) and the bottom ridge (d3) must both be the
+    The nearest ribbon (three.js) and the bottom band (d3) must both be the
     newest recording, with the oldest at the back. Sorting inside a renderer
     is how the two views drifted apart before, so both must go through
     sortNewestFirst and neither may sort by hand.
@@ -153,7 +153,7 @@ def test_the_d3_view_geometry_suite_passes():
 
 def test_d3_mode_moves_the_hud_out_of_the_way_of_the_plot():
     """Regression guard for the toolbar layout: in d3 mode the floating panel
-    must become a top toolbar, never an overlay sitting on top of the ridges."""
+    must become a top toolbar, never an overlay sitting on top of the bands."""
     html = (STATIC / "index.html").read_text()
 
     # the layout is switched by a body attribute, so three.js keeps its panel

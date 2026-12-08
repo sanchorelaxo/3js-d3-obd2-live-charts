@@ -93,14 +93,34 @@ def test_the_d3_view_exports_the_same_renderer_contract():
 def test_the_d3_view_uses_a_fitted_domain_and_a_front_to_back_depth_cue():
     source = read("js/d3view.js")
 
-    # the x domain is fitted to the visible samples, not the sensor range
+    # the x domain is fitted to the visible samples, not the sensor range, via
+    # the shared neutral domain module (domain.js) that three.js also uses
     assert "fitDomain" in source
-    assert "niceDomain" in source
+    assert "from './domain.js'" in source
     # the shared vertical scale normalises the tallest ridge to its row
     assert "sharedDensityPeak" in source
     assert "normaliseHeight" in source
     # and the stack fades front-to-back without inventing new colors
     assert "ridgeOpacity" in source
+
+
+def test_both_renderers_share_the_domain_and_expose_the_debug_hook():
+    terrain = read("js/terrain.js")
+    d3view = read("js/d3view.js")
+    app = read("js/app.js")
+
+    # both renderers import the same fitDomain from the neutral domain module
+    assert "from './domain.js'" in terrain
+    assert "from './domain.js'" in d3view
+    assert "fitDomain" in terrain
+    assert "fitDomain" in d3view
+
+    # both renderers implement the parity hook app.js delegates window.dashboard
+    # to, so the browser comparison reads one shape in either mode
+    assert re.search(r"debug\s*\(\s*\)\s*\{", terrain)
+    assert re.search(r"debug\s*\(\s*\)\s*\{", d3view)
+    assert "window.dashboard" in app
+    assert "debug: () => terrain.debug()" in app
 
 
 def test_the_shared_color_ramp_lives_in_one_place_per_renderer():

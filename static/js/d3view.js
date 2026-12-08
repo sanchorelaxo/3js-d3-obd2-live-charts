@@ -24,16 +24,17 @@ import {
   densityGrid,
   disambiguateLabels,
   estimateDensity,
-  fitDomain,
   meanColor,
-  niceDomain,
+  meanOf,
   normaliseHeight,
+  rgbString,
   ridgeLayout,
   ridgeOpacity,
   sessionLabel,
   sharedDensityPeak,
   sortNewestFirst,
 } from './d3project.js';
+import { fitDomain } from './domain.js';
 
 const d3 = globalThis.d3;
 
@@ -46,18 +47,16 @@ const BASELINE = '#142230'; // faint per-row baseline
 const LABEL = '#cfe3ff';
 const LABEL_MUTED = '#8aa2c0';
 
-// The x domain is fitted to the visible samples (see fitDomain) with this
-// padding either side of the span, rather than the full sensor range.
+// The x domain is fitted to the visible samples by the shared fitDomain (see
+// domain.js) with this padding either side of the span, then rounded to nice
+// ticks; the full sensor range is only an outer clamp. three.js uses the very
+// same fitDomain for height and color, so both renderers read one domain.
 const FIT_PADDING = 0.04;
 
 // A thin gutter at the top (the top ridge's peak clears the edge by its
 // height) and above the x axis (the bottom ridge never touches the axis line).
 const TOP_CLEAR = 12;
 const BOTTOM_CLEAR = 10;
-
-function rgb(c) {
-  return `rgb(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)})`;
-}
 
 export class D3Visualizer {
   constructor(container, options = {}) {
@@ -73,6 +72,8 @@ export class D3Visualizer {
     // (build/remove/trim/setRange/clear), not on every live tick.
     this._domain = null;
     this._domainDirty = true;
+    this._rowHeightPx = 0;
+    this._maxRidgePx = 0;
     this._build();
     this._onResize = () => this._render();
     if (typeof window !== 'undefined') window.addEventListener('resize', this._onResize);
@@ -107,6 +108,10 @@ export class D3Visualizer {
     const slice = this.slices.get(id);
     if (!slice) return this.build({ id, values });
     slice.values = values ? [...values] : [];
+    // A live slice just grew, so the fitted domain may need to widen. It is
+    // cheap to refit at these sizes, so recompute rather than settle on a
+    // stale axis (no timer).
+    this._domainDirty = true;
     this._render();
     return slice;
   }
@@ -161,6 +166,52 @@ export class D3Visualizer {
     return this._svg ? this._svg.node().querySelectorAll('.ridge-area').length : 0;
   }
 
+  // The parity hook both renderers expose so app.js can hand a browser check
+  // one window.dashboard.debug() that answers the same questions in either
+  // mode. Everything is read back from what this renderer actually drew: the
+  // fitted domain it is mapping values through, the draw order, the per-session
+  // stats and the fill color, and the largest ridge peak as a fraction of the
+  // row height.
+  debug() {
+    const domain = this._domain
+      ? { min: this._domain.min, max: this._domain.max }
+      : { min: this.range.min, max: this.range.max };
+    const rows = sortNewestFirst([...this.slices.values()]);
+    const sessions = rows.map((slice) => {
+      const values = slice.values || [];
+      let n = 0;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const value of values) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          n += 1;
+          if (value < min) min = value;
+          if (value > max) max = value;
+        }
+      }
+      const mean = meanOf(values);
+      const color = rgbString(meanColor(values, domain));
+      return {
+        id: slice.id,
+        n,
+        min: n ? min : null,
+        max: n ? max : null,
+        mean,
+        color,
+      };
+    });
+    const maxFraction = this._rowHeightPx > 0
+      ? this._maxRidgePx / this._rowHeightPx
+      : 0;
+    return {
+      renderer: 'd3',
+      domain,
+      order: rows.map((slice) => slice.id),
+      sessions,
+      heights: { maxFraction },
+    };
+  }
+
   // -- rendering ----------------------------------------------------------
 
   _build() {
@@ -187,24 +238,22 @@ export class D3Visualizer {
     };
   }
 
-  _rangeKey() {
-    return `${this.range.min}:${this.range.max}`;
-  }
-
   // The density (and mean/color) for one slice, cached so a live update only
-  // recomputes the slice whose values changed; a range/domain change (signal
-  // switch) invalidates every slice at once.
-  _density(slice, grid, bandwidth, rangeKey) {
+  // recomputes the slice whose values changed; a domain change (signal switch,
+  // or a live slice widening the fitted window) invalidates every slice at
+  // once. The fill color comes from the session mean via the *fitted* domain,
+  // not the sensor range, so a session's hue differs and matches three.js.
+  _density(slice, grid, bandwidth, domainKey) {
     if (
       slice._cache
       && slice._cache.for === slice.values
-      && slice._cache.key === rangeKey
+      && slice._cache.key === domainKey
     ) {
       return slice._cache;
     }
     const points = estimateDensity(slice.values, grid, bandwidth);
-    const color = rgb(meanColor(slice.values, this.range));
-    slice._cache = { for: slice.values, key: rangeKey, points, color };
+    const color = rgbString(meanColor(slice.values, this._domain));
+    slice._cache = { for: slice.values, key: domainKey, points, color };
     return slice._cache;
   }
 
@@ -221,14 +270,12 @@ export class D3Visualizer {
     this._hint.text('').attr('display', 'none');
 
     // Fit the x domain to the data (min/max over every visible sample, padded,
-    // with a minimum span, clamped to the sensor bounds) and expand it to nice
-    // ticks. Recomputing is gated by _domainDirty so a live tick reuses the
-    // settled axis.
+    // with a minimum span, clamped to the sensor bounds) and round it to nice
+    // ticks -- the same fitDomain three.js uses for height and color.
     if (this._domainDirty || !this._domain) {
       const lists = [];
       for (const slice of this.slices.values()) lists.push(slice.values);
-      const fitted = fitDomain(lists, this.range, { padding: FIT_PADDING });
-      this._domain = niceDomain(fitted.min, fitted.max, 6);
+      this._domain = fitDomain(lists, this.range, { padding: FIT_PADDING });
     }
     this._domainDirty = false;
     const domain = this._domain;
@@ -253,7 +300,7 @@ export class D3Visualizer {
     const x = d3.scaleLinear().domain([domain.min, domain.max]).range([0, innerW]);
     const grid = densityGrid({ min: domain.min, max: domain.max }, GRID_POINTS);
     const bandwidth = bandwidthFor({ min: domain.min, max: domain.max });
-    const rangeKey = this._rangeKey();
+    const domainKey = `${domain.min}:${domain.max}`;
 
     this._drawAxes(x, domain.ticks, innerW, innerH, topClear);
 
@@ -264,8 +311,13 @@ export class D3Visualizer {
 
     // A shared density max keeps every ridge on the same y-scale (the gallery's
     // look): the tallest ridge fills the band, the rest stay proportional.
-    const caches = rows.map((slice) => this._density(slice, grid, bandwidth, rangeKey));
+    const caches = rows.map((slice) => this._density(slice, grid, bandwidth, domainKey));
     const peak = sharedDensityPeak(caches.map((cache) => cache.points));
+
+    // Remember the drawn vertical scale so debug() can report the largest
+    // ridge peak as a fraction of the row height, computed from the render.
+    this._rowHeightPx = ridgeHeight;
+    this._maxRidgePx = peak > 0 && rows.length ? ridgeHeight : 0;
 
     // Draw rows back-to-front (oldest first, newest last) so the newest/live
     // ridge paints over the ones behind it, and fade the back rows for depth.

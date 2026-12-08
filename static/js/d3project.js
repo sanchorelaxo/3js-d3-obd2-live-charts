@@ -9,6 +9,11 @@
 // The ridgeline is one ridge (a kernel density estimate over that session's
 // samples) per recording session, stacked with overlap so each ridge's peak
 // intrudes into the row above -- the d3-graph-gallery joyplot/ridgeline look.
+//
+// The fitted value domain (the range shared with terrain.js for height, axis
+// and color) lives in domain.js, imported directly by both renderers
+// (d3view.js and terrain.js); this module keeps only the presentation geometry,
+// density, layout and color helpers, so it never carries its own domain copy.
 
 // How far a ridge tilts above its own band, as a fraction of the band height.
 // 0.5 means a ridge's peak rises half a band into the row above it.
@@ -84,83 +89,6 @@ export function estimateDensity(values, grid, bandwidth) {
     finite
   );
   return density.map(([x, y]) => ({ x, y }));
-}
-
-// -- fitted x domain and nice ticks ------------------------------------------
-
-// A data-driven x domain instead of the full sensor range: the min and max
-// over every finite value in `valueLists` (one list per visible session),
-// padded by `padding` of the span, with a `minSpan` floor so a single live
-// sample does not collapse the axis. The result is clamped to the sensor
-// bounds (an outer limit only), and an empty input falls back to that range.
-export function fitDomain(valueLists, sensor, { padding = 0.04, minSpan = 0 } = {}) {
-  const sMin = Number.isFinite(sensor?.min) ? sensor.min : 0;
-  const sMax = Number.isFinite(sensor?.max) ? sensor.max : 1;
-  const sensorSpan = Math.max(0, sMax - sMin);
-
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const list of valueLists || []) {
-    if (!list) continue;
-    for (const value of list) {
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        if (value < lo) lo = value;
-        if (value > hi) hi = value;
-      }
-    }
-  }
-  if (!(hi >= lo)) return { min: sMin, max: sMax };
-
-  // A single live sample must still open the axis: default to ~5% of the
-  // sensor span (overridable), centered on the lone value.
-  const floor = minSpan > 0 ? minSpan : sensorSpan * 0.05;
-  const span = hi - lo;
-  if (span === 0) {
-    lo -= floor / 2;
-    hi += floor / 2;
-  } else {
-    const pad = span * padding;
-    lo -= pad;
-    hi += pad;
-    if (hi - lo < floor) {
-      const mid = (lo + hi) / 2;
-      lo = mid - floor / 2;
-      hi = mid + floor / 2;
-    }
-  }
-
-  lo = Math.max(lo, sMin);
-  hi = Math.min(hi, sMax);
-  if (hi <= lo) return { min: sMin, max: sMax };
-  return { min: lo, max: hi };
-}
-
-// The smallest "nice" tick step (1, 2 or 5 times a power of ten) that still
-// yields roughly `target` ticks across a span.
-export function tickStep(span, target = 6) {
-  if (!(span > 0)) return 1;
-  const raw = span / target;
-  const magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
-  const normalized = raw / magnitude;
-  const step = normalized < 1.5 ? 1 : normalized < 3 ? 2 : normalized < 7 ? 5 : 10;
-  return step * magnitude;
-}
-
-// The fitted domain expanded to rounded "nice" bounds that enclose it, plus the
-// matching tick values. min/max are multiples of the step and every tick sits
-// on those multiples, so the axis reads in clean 1/2/5 increments.
-export function niceDomain(min, max, count = 6) {
-  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) {
-    return { min, max, step: 1, ticks: [min] };
-  }
-  const step = tickStep(max - min, count);
-  const lo = Math.floor(min / step) * step;
-  const hi = Math.ceil(max / step) * step;
-  const start = Math.round(lo / step);
-  const end = Math.round(hi / step);
-  const ticks = [];
-  for (let i = start; i <= end; i += 1) ticks.push(i * step);
-  return { min: lo, max: hi, step, ticks };
 }
 
 // -- shared vertical scale ---------------------------------------------------
@@ -254,6 +182,13 @@ export function meanColor(values, range, target) {
   const span = (range?.max ?? 0) - (range?.min ?? 0);
   const t = span > 0 ? (mean - (range?.min ?? 0)) / span : 0;
   return heightToColor(t, target);
+}
+
+// The "rgb(r, g, b)" string a viewer sees for a color object whose channels are
+// 0..1 floats. Both renderers format the session fill through this so the
+// debug() parity hook reports byte-identical color strings.
+export function rgbString(color) {
+  return `rgb(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)})`;
 }
 
 // -- labels ------------------------------------------------------------------

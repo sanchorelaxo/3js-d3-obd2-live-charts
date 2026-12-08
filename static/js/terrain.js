@@ -1,15 +1,24 @@
 // Terrain: one displaced plane per recording session, stacked along Z.
 //
 // A slice is a ribbon: X is time (one column per sample), Z is the band the
-// session owns, and Y is the selected signal normalized to its own range. The
-// newest session sits nearest the camera (largest Z).
+// session owns, and Y is the selected signal normalized to the *fitted* value
+// domain shared with the d3 view (domain.js), not the full sensor range. So a
+// drive maps one set of numbers to the same heights and colors in both
+// renderers. Slices stack newest-nearest (index 0 largest Z), matching the d3
+// view's newest-at-the-bottom ordering.
 
 import * as THREE from 'three';
+import { fitDomain } from './domain.js';
+import { meanColor, meanOf, rgbString, sortNewestFirst } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
 const WIDTH = 80;
 const SEGMENTS = 96;
+
+// Fit the fitted domain the same way d3view.js does, so the two renderers land
+// on identical bounds (see domain.js fitDomain).
+const FIT_PADDING = 0.04;
 
 // Blue (low) to red (high), the article's heightToColor.
 export function heightToColor(t, target = { r: 0, g: 0, b: 0 }) {
@@ -60,6 +69,9 @@ export class TerrainVisualizer {
     this.maxHeight = options.maxHeight ?? 14;
     this.slices = new Map(); // id -> { mesh, label, values, slot }
     this.order = []; // ids, newest first
+    // The fitted value domain (domain.js fitDomain) shared with the d3 view;
+    // height and per-vertex color map through this, not the sensor range.
+    this._domain = { min: this.range.min, max: this.range.max };
     this.group = new THREE.Group();
     scene.add(this.group);
   }
@@ -83,7 +95,9 @@ export class TerrainVisualizer {
     const { min, max } = range;
     if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
       this.range = { min, max };
-      for (const id of this.order) this._applyHeights(id);
+      // The sensor range changed (signal switch): refit the shared domain and
+      // re-map every slice's height and color against it.
+      this._refresh();
     }
   }
 
@@ -119,7 +133,7 @@ export class TerrainVisualizer {
     else this.order.push(id);
 
     this._layout();
-    this._applyHeights(id);
+    this._refresh();
     return slice;
   }
 
@@ -127,7 +141,8 @@ export class TerrainVisualizer {
     const slice = this.slices.get(id);
     if (!slice) return this.build({ id, values });
     slice.values = [...values];
-    this._applyHeights(id);
+    // A slice grew, so the fitted domain may have widened: refit and re-map.
+    this._refresh();
     return slice;
   }
 
@@ -135,7 +150,7 @@ export class TerrainVisualizer {
     const slice = this.slices.get(id);
     if (!slice) return null;
     slice.values.push(value);
-    this._applyHeights(id);
+    this._refresh();
     return slice;
   }
 
@@ -150,6 +165,7 @@ export class TerrainVisualizer {
     this.slices.delete(id);
     this.order = this.order.filter((candidate) => candidate !== id);
     this._layout();
+    this._refresh();
     return true;
   }
 
@@ -168,6 +184,10 @@ export class TerrainVisualizer {
   }
 
   _layout() {
+    // Re-sort by session start so slot 0 (largest Z, nearest the camera) is
+    // the newest session, matching the d3 view's newest-at-the-bottom order.
+    const slices = sortNewestFirst(this.order.map((id) => this.slices.get(id)));
+    this.order = slices.map((slice) => slice.id);
     this.order.forEach((id, slot) => {
       const slice = this.slices.get(id);
       const z = -slot * (this.bandDepth + this.bandGap);
@@ -176,12 +196,30 @@ export class TerrainVisualizer {
     });
   }
 
+  // Fit the value domain shared with the d3 view: the union of every visible
+  // sample, padded ~4%, rounded to nice bounds, clamped to the sensor range.
+  _computeDomain() {
+    const lists = [];
+    for (const slice of this.slices.values()) lists.push(slice.values);
+    this._domain = fitDomain(lists, this.range, { padding: FIT_PADDING });
+  }
+
+  // Re-map every slice's vertex heights and colors against the refitted domain;
+  // called from build/update/append/remove/setRange, never on a timer.
+  _refresh() {
+    this._computeDomain();
+    for (const id of this.order) this._applyHeights(id);
+  }
+
   _applyHeights(id) {
     const slice = this.slices.get(id);
     const geometry = slice.mesh.geometry;
     const position = geometry.attributes.position;
     const color = geometry.attributes.color;
-    const { min, max } = this.range;
+    // Height and per-vertex color map through the *fitted* domain, not the
+    // sensor range, so the tallest visible sample lands near MAX_HEIGHT (the
+    // relief comes back) and the color ramp spans the visible data.
+    const { min, max } = this._domain;
     const span = max - min || 1;
     const columns = this.columns + 1;
     const rgb = { r: 0, g: 0, b: 0 };
@@ -199,5 +237,53 @@ export class TerrainVisualizer {
     color.needsUpdate = true;
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
+  }
+
+  // The parity hook both renderers expose (the shape window.dashboard.debug()
+  // returns in either mode). Values are read back from what is actually drawn:
+  // the fitted domain, the draw order, per-session stats and the mean fill
+  // color, and the largest vertex height as a fraction of MAX_HEIGHT.
+  debug() {
+    const domain = { min: this._domain.min, max: this._domain.max };
+    const sessions = this.order.map((id) => {
+      const slice = this.slices.get(id);
+      const values = slice.values;
+      let n = 0;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const value of values) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          n += 1;
+          if (value < min) min = value;
+          if (value > max) max = value;
+        }
+      }
+      return {
+        id,
+        n,
+        min: n ? min : null,
+        max: n ? max : null,
+        mean: meanOf(values),
+        color: rgbString(meanColor(values, domain)),
+      };
+    });
+
+    let maxVertexHeight = 0;
+    for (const slice of this.slices.values()) {
+      const position = slice.mesh.geometry.attributes.position;
+      for (let index = 0; index < position.count; index += 1) {
+        const y = position.getY(index);
+        if (y > maxVertexHeight) maxVertexHeight = y;
+      }
+    }
+    const maxFraction = this.maxHeight > 0 ? maxVertexHeight / this.maxHeight : 0;
+
+    return {
+      renderer: 'three',
+      domain,
+      order: this.order.slice(),
+      sessions,
+      heights: { maxFraction },
+    };
   }
 }

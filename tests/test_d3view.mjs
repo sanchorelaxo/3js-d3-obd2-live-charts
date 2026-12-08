@@ -18,13 +18,11 @@ import {
   densityGrid,
   disambiguateLabels,
   estimateDensity,
-  fitDomain,
   formatHm,
   heightToColor,
   kernelEpanechnikov,
   meanColor,
   meanOf,
-  niceDomain,
   normaliseHeight,
   ridgeLayout,
   ridgeOpacity,
@@ -32,8 +30,12 @@ import {
   sharedDensityPeak,
   sortNewestFirst,
   startedAtKey,
-  tickStep,
 } from '../static/js/d3project.js';
+import {
+  fitDomain,
+  niceDomain,
+  tickStep,
+} from '../static/js/domain.js';
 
 function assertClose(actual, expected, epsilon = 1e-9) {
   assert.ok(
@@ -248,19 +250,39 @@ describe('sortNewestFirst and startedAtKey', () => {
   });
 });
 
-describe('fitDomain (fitted x domain instead of the sensor range)', () => {
+describe('fitDomain (the shared fitted domain, domain.js)', () => {
   it('pads the data span by ~4% instead of using the full sensor range', () => {
     // Two samples spanning 500 -> 2000 over a 0..7000 sensor range: only the
-    // data window (plus padding) is used, not 0..7000, and the span is wide
-    // enough that the default minimum-span floor does not kick in.
-    const d = fitDomain([[500, 2000]], { min: 0, max: 7000 });
+    // data window (plus padding) is used, not 0..7000. nice:false keeps the raw
+    // padded bounds so the padding itself is what is measured here.
+    const d = fitDomain([[500, 2000]], { min: 0, max: 7000 }, { nice: false });
     assertClose(d.min, 440); // 500 - 4% of 1500
     assertClose(d.max, 2060); // 2000 + 4% of 1500
   });
 
+  it('rounds the padded window to nice 1/2/5 bounds and matching ticks', () => {
+    // The default (nice) fitDomain snaps 440..2060 to 400..2200 in steps of 200.
+    const d = fitDomain([[500, 2000]], { min: 0, max: 7000 });
+    assertClose(d.min, 400);
+    assertClose(d.max, 2200);
+    assertClose(d.step, 200);
+    assert.ok(d.ticks[0] === d.min && d.ticks[d.ticks.length - 1] === d.max);
+    for (const tick of d.ticks) assertClose(tick % d.step, 0, 1e-6);
+  });
+
+  it('does not use nice rounding when nice:false', () => {
+    const d = fitDomain([[500, 2000]], { min: 0, max: 7000 }, { nice: false });
+    assert.equal(d.min, 440);
+    assert.equal(d.max, 2060);
+    // The raw padded bounds are not nice 1/2/5 multiples (400/2200 would be).
+    assert.notEqual(d.min, 400);
+    assert.notEqual(d.max, 2200);
+  });
+
   it('opens a minimum span around a single live sample so the axis does not collapse', () => {
-    // One sample at 3000: the default floor is 5% of the sensor span (350).
-    const d = fitDomain([[3000]], { min: 0, max: 7000 });
+    // One sample at 3000: the floor is 5% of the sensor span (350), centered on
+    // the lone value.
+    const d = fitDomain([[3000]], { min: 0, max: 7000 }, { nice: false });
     assertClose(d.max - d.min, 350);
     assertClose((d.min + d.max) / 2, 3000);
   });
@@ -273,13 +295,36 @@ describe('fitDomain (fitted x domain instead of the sensor range)', () => {
   });
 
   it('falls back to the sensor range when there is no data', () => {
-    assert.deepEqual(fitDomain([], { min: 0, max: 7000 }), { min: 0, max: 7000 });
+    const d = fitDomain([], { min: 0, max: 7000 });
+    assert.equal(d.min, 0);
+    assert.equal(d.max, 7000);
   });
 
   it('ignores non-finite values when finding the span', () => {
     const d = fitDomain([[500, null, 2000, NaN]], { min: 0, max: 7000 });
-    assertClose(d.min, 440);
-    assertClose(d.max, 2060);
+    assertClose(d.min, 400);
+    assertClose(d.max, 2200);
+  });
+
+  it('keeps the fitted domain well below the sensor roof for the seed data', () => {
+    // The three seed sessions span ~0..2200 rpm: the fitted, nice domain must
+    // end far below the 7000 sensor roof instead of showing empty range.
+    const d = fitDomain([[0, 1200], [200, 2000], [100, 1800]], { min: 0, max: 7000 });
+    assert.ok(d.max < 4000, `fitted top ${d.max} is far below 7000`);
+    assert.ok(d.ticks[d.ticks.length - 1] < 4000);
+  });
+
+  it('is deterministic: the same sample set yields the same domain object', () => {
+    const values = [[200.566, 1799.937], [200.566, 1799.937], [200.566, 1727.438]];
+    const sensor = { min: 0, max: 7000 };
+    assert.deepEqual(fitDomain(values, sensor), fitDomain(values, sensor));
+  });
+
+  it('flattens nested arrays to the same domain as a single flat list', () => {
+    const sensor = { min: 0, max: 7000 };
+    const nested = fitDomain([[500, 2000]], sensor);
+    const flat = fitDomain([500, 2000], sensor);
+    assert.deepEqual({ min: nested.min, max: nested.max }, { min: flat.min, max: flat.max });
   });
 });
 
@@ -298,15 +343,6 @@ describe('tickStep and niceDomain (nice 1/2/5 ticks)', () => {
       assertClose(tick % n.step, 0, 1e-6);
     }
     assert.ok(n.ticks[0] === n.min && n.ticks[n.ticks.length - 1] === n.max);
-  });
-
-  it('keeps the fitted domain well below the sensor roof for the seed data', () => {
-    // The three seed sessions span ~0..2200 rpm: the fitted, nice domain must
-    // end far below the 7000 sensor roof instead of showing empty range.
-    const fitted = fitDomain([[0, 1200], [200, 2000], [100, 1800]], { min: 0, max: 7000 });
-    const n = niceDomain(fitted.min, fitted.max, 6);
-    assert.ok(n.max < 4000, `fitted top ${n.max} is far below 7000`);
-    assert.ok(n.ticks[n.ticks.length - 1] < 4000);
   });
 });
 

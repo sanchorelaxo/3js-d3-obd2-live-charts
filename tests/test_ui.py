@@ -163,3 +163,22 @@ def test_d3_mode_tags_the_body_before_first_paint():
     assert "new URLSearchParams(window.location.search)" in html
     # ?render= wins over the persisted choice, then falls back to three
     assert "'d3' || q === 'three'" in html or "q === 'd3'" in html
+
+
+def test_window_dashboard_debug_returns_the_documented_keys_in_both_modes():
+    """The parity hook is the same shape in both renderers: window.dashboard
+    carries { renderer, terrain, debug() } and debug() reports the same five
+    keys whether three.js or the D3 view is up."""
+    app = (STATIC / "js" / "app.js").read_text()
+    terrain = (STATIC / "js" / "terrain.js").read_text()
+    d3view = (STATIC / "js" / "d3view.js").read_text()
+
+    # one dashboard object in both modes, delegating to the active renderer
+    assert "window.dashboard" in app
+    assert "renderer:" in app and "terrain," in app and "debug:" in app
+
+    # debug() reports the documented keys in both renderers
+    for key in ("renderer", "domain", "order", "sessions", "heights"):
+        assert key in terrain, f"three.js debug() missing {key}"
+    for key in ("renderer", "domain", "order", "sessions", "heights"):
+        assert key in d3view, f"d3 debug() missing {key}"

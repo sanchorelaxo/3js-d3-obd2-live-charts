@@ -63,9 +63,18 @@ if (renderMode === 'd3') {
   canvas.hidden = false;
   d3Scene.hidden = true;
   const dashboard = new Dashboard3D(canvas);
-  window.dashboard = dashboard; // devtools console, and the e2e hook
   terrain = dashboard.terrain;
 }
+
+// The parity hook both modes expose in the same shape, so a browser comparison
+// script can call window.dashboard.debug() and read { renderer, domain, order,
+// sessions, heights } without knowing which renderer is up. Everything returns
+// values computed from what that renderer actually drew.
+window.dashboard = {
+  renderer: renderMode,
+  terrain,
+  debug: () => terrain.debug(),
+};
 
 let manager = null;
 

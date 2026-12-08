@@ -116,6 +116,21 @@ the controls are drawn as a slim horizontal toolbar so no ridge, axis, or label
 ever sits underneath them. The sensor range is still used only as an outer
 clamp.
 
+Both renderers share that fitted domain (`static/js/domain.js`), so the same
+sessions produce the same numbers in either mode: the terrain height, the axis,
+and the fill color are all normalised over the one fitted window (clamped to the
+sensor range), never over the raw sensor range. A session's mean therefore
+lands on the same point of the blue-to-red ramp and its tallest ridge sits at
+the same height whether you are looking at the WebGL terrain or the D3 joyplot.
+`domain.js` exports `fitDomain(values, sensorRange, options)` (used by both
+renderers and by `d3project.js` for the axis) plus the low-level `niceDomain`
+and `tickStep` helpers, and the domain is recomputed in `build`, `trim`,
+`setRange`, and whenever a live slice grows — it is closed over the visible
+sample values, not carried as a second copy of the data. Both renderers also
+expose the same `window.dashboard = { renderer, terrain, debug() }` hook, so a
+browser check can compare `debug().domain`, `debug().sessions`, and
+`debug().heights` across modes without knowing which renderer is up.
+
 - URL param: `?render=d3` or `?render=three`.
 - Persisted in `localStorage` under the key `obd.render` (default `three`,
   so existing links and the e2e hook are unchanged).

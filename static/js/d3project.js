@@ -1,47 +1,27 @@
-// d3project.js: the pure math behind the D3 ridgeline view.
+// d3project.js: the pure math behind the D3 time-series view.
 //
 // Everything here is a deterministic function of its inputs: no DOM, no d3,
 // no three.js, no randomness, no time source. That is what lets
-// tests/test_d3view.mjs exercise the density estimate, the row layout, the
+// tests/test_d3view.mjs exercise the value normalization, the band layout, the
 // label formatting and the color mapping for real under `node --test` instead
 // of regex-checking a source file.
 //
-// The ridgeline is one ridge (a kernel density estimate over that session's
-// samples) per recording session, stacked with overlap so each ridge's peak
-// intrudes into the row above -- the d3-graph-gallery joyplot/ridgeline look.
+// The view is a time series: one filled band per recording session, x is the
+// position along the sample axis, y is the normalized signal value inside that
+// session's band, and the bands stack newest-at-the-bottom with no overlap.
+// The normalization is the same `normalizeValue` terrain.js uses for its vertex
+// heights, so both renderers map one drive to the same numbers.
 //
 // The fitted value domain (the range shared with terrain.js for height, axis
 // and color) lives in domain.js, imported directly by both renderers
 // (d3view.js and terrain.js); this module keeps only the presentation geometry,
 // density, layout and color helpers, so it never carries its own domain copy.
 
-// How far a ridge tilts above its own band, as a fraction of the band height.
-// 0.5 means a ridge's peak rises half a band into the row above it.
-export const OVERLAP = 0.5;
-
-// The density is evaluated on this fixed grid over the value domain, so every
-// ridge shares one x resolution and the KDE cost is bounded per session.
-export const GRID_POINTS = 80;
-
 // The front-to-back depth cue: fill opacity is ramped from near-opaque on the
 // front (newest) ridge down to translucent on the back row, so the stack reads
 // front to back without inventing new colors.
 export const FRONT_OPACITY = 0.95;
 export const BACK_OPACITY = 0.55;
-
-// -- kernel density estimate (the gallery's recipe) --------------------------
-
-export function kernelEpanechnikov(k) {
-  return function (v) {
-    return Math.abs((v /= k)) <= 1 ? (0.75 * (1 - v * v)) / k : 0;
-  };
-}
-
-export function kernelDensityEstimator(kernel, X) {
-  return function (V) {
-    return X.map((x) => [x, meanOf(V.map((v) => kernel(x - v)))]);
-  };
-}
 
 // The mean of the finite samples, or null when there are none. Mirrors d3.mean
 // (a missing/null/NaN value is excluded, not averaged in as zero).
@@ -55,40 +35,6 @@ export function meanOf(values) {
     }
   }
   return count ? sum / count : null;
-}
-
-// -- domain and density ------------------------------------------------------
-
-// A fixed grid of `count` points spanning [range.min, range.max], inclusive.
-// An empty array signals a degenerate range the caller should not draw.
-export function densityGrid(range, count = GRID_POINTS) {
-  const span = (range?.max ?? 0) - (range?.min ?? 0);
-  if (!Number.isFinite(span) || span <= 0) return [];
-  const n = Math.max(2, Math.floor(count));
-  const out = new Array(n);
-  for (let i = 0; i < n; i += 1) out[i] = range.min + (span * i) / (n - 1);
-  return out;
-}
-
-// The kernel bandwidth scales with the value span so "wide" signals (rpm up to
-// 7000) get proportionally wider kernels than "narrow" ones (load, 0-100).
-export function bandwidthFor(range, fraction = 1 / 16) {
-  const span = (range?.max ?? 0) - (range?.min ?? 0);
-  return Number.isFinite(span) && span > 0 ? span * fraction : 1;
-}
-
-// A per-sample density curve [{ x, y }, ...] over `grid`. Non-finite samples
-// are dropped before the estimate so a gap does not flatten the curve.
-export function estimateDensity(values, grid, bandwidth) {
-  if (!grid || grid.length === 0) return [];
-  const finite = (values || []).filter(
-    (v) => typeof v === 'number' && Number.isFinite(v)
-  );
-  if (finite.length === 0) return grid.map((x) => ({ x, y: 0 }));
-  const density = kernelDensityEstimator(kernelEpanechnikov(bandwidth), grid)(
-    finite
-  );
-  return density.map(([x, y]) => ({ x, y }));
 }
 
 // -- shared vertical scale ---------------------------------------------------
@@ -107,27 +53,21 @@ export function normalizeValue(raw, { min, max } = {}) {
   return Math.min(1, Math.max(0, (raw - min) / span));
 }
 
-// The largest density anywhere across the visible ridges, so every ridge
-// shares one y-scale (the gallery look) and the tallest ridge fills -- but
-// never exceeds -- its row.
-export function sharedDensityPeak(pointLists) {
+
+// The largest normalized value across every session's samples: the parity
+// number both debug() hooks report as `heights.maxFraction`. d3view.js feeds
+// the newest-first sample lists and the fitted domain; three.js reads the same
+// quantity back off its vertex heights. Empty input is 0.
+export function maxFraction(pointLists, domain) {
   let peak = 0;
-  for (const points of pointLists || []) {
-    if (!points) continue;
-    for (const point of points) {
-      if (point && typeof point.y === 'number' && point.y > peak) peak = point.y;
+  for (const values of pointLists || []) {
+    if (!values) continue;
+    for (const value of values) {
+      const t = normalizeValue(value, domain);
+      if (t > peak) peak = t;
     }
   }
   return peak;
-}
-
-// Map one density value to a pixel height on the shared scale: the global peak
-// fills exactly `rowHeight`, and a value at or above the peak (a degenerate
-// "peak taller than the row") is clamped to the row so it can never overflow.
-export function normaliseHeight(y, peak, rowHeight) {
-  if (!(peak > 0) || !(rowHeight > 0)) return 0;
-  if (y >= peak) return rowHeight;
-  return (y / peak) * rowHeight;
 }
 
 // -- depth cue ---------------------------------------------------------------
@@ -145,33 +85,26 @@ export function ridgeOpacity(index, count) {
 
 // -- row layout --------------------------------------------------------------
 
-// Vertical layout of `count` rows over a `height`-pixel plot, reproducing the
-// gallery's scaleBand(...).paddingInner(1) stacking with an explicit overlap:
-// each row owns an equal band, and its ridge is (1 + overlap) bands tall so
-// its peak rises `overlap` bands into the row above. The band height is chosen
-// so the topmost ridge peak lands exactly at y = 0 -- no clipping, no wasted
-// headroom -- which keeps the whole stack fitting for any N (the stack limit).
+// Vertical layout of `count` bands over a `height`-pixel plot. The bands
+// divide the plot evenly and never overlap, so no session's curve intrudes into
+// the one above it:
 //
-//   bandHeight   = height / (count + overlap)
-//   ridgeHeight  = bandHeight * (1 + overlap)
-//   baseline(i)  = height - i * bandHeight      // slot 0 is the bottom row
+//   bandHeight  = height / count
+//   baseline(i) = height - i * bandHeight      // slot 0 is the bottom band
+//   top(i)      = baseline(i) - bandHeight
 //
-// `slot` 0 is the front/bottom row (newest), increasing slots go up (older).
-export function ridgeLayout(count, height, overlap = OVERLAP) {
+// `slot` 0 is the front/bottom band (newest session), increasing slots go up
+// (older). A non-positive count is treated as 1, so the caller never divides by
+// zero and the single-band case still fills the plot.
+export function bandLayout(count, height) {
   const n = Math.max(1, Math.floor(Number(count) || 0));
-  const o = Number.isFinite(overlap) ? overlap : OVERLAP;
-  const bandHeight = height / (n + o);
-  const ridgeHeight = bandHeight * (1 + o);
-  const rows = [];
+  const bandHeight = height / n;
+  const bands = [];
   for (let slot = 0; slot < n; slot += 1) {
-    rows.push({
-      slot,
-      baseline: height - slot * bandHeight,
-      ridgeHeight,
-      bandHeight,
-    });
+    const baseline = height - slot * bandHeight;
+    bands.push({ slot, baseline, bandHeight, top: baseline - bandHeight });
   }
-  return rows;
+  return bands;
 }
 
 // -- color (kept in sync with terrain.js) ------------------------------------

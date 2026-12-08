@@ -1,6 +1,7 @@
-// The pure math behind the D3 ridgeline view, tested where it is computed:
-// node. d3view.js is the renderer; d3project.js is the math (density estimate,
-// row layout, label formatting, color mapping) it shares with the tests. The
+// The pure math behind the D3 time-series view, tested where it is computed:
+// node. d3view.js is the renderer; d3project.js is the math (value
+// normalization, band layout, label formatting, color mapping) it shares with
+// the tests. The
 // color ramp is the same one terrain.js feeds the three.js view, and these
 // tests pin that parity, so a recorded drive means the same color in both.
 //
@@ -12,23 +13,16 @@ import { describe, it } from 'node:test';
 import {
   BACK_OPACITY,
   FRONT_OPACITY,
-  GRID_POINTS,
-  OVERLAP,
-  bandwidthFor,
-  densityGrid,
+  bandLayout,
   disambiguateLabels,
-  estimateDensity,
   formatHm,
   heightToColor,
-  kernelEpanechnikov,
+  maxFraction,
   meanColor,
   meanOf,
-  normaliseHeight,
   normalizeValue,
-  ridgeLayout,
   ridgeOpacity,
   sessionLabel,
-  sharedDensityPeak,
   sortNewestFirst,
   startedAtKey,
 } from '../static/js/d3project.js';
@@ -45,97 +39,43 @@ function assertClose(actual, expected, epsilon = 1e-9) {
   );
 }
 
-describe('kernelDensityEstimator (KDE)', () => {
-  it('two equal spikes produce a single peak of the right height', () => {
-    // Two samples of 5: the kernel is 0.75/k at distance 0, so the shared peak
-    // height is the mean of the two equal kernels, 0.75. Everywhere a full
-    // bandwidth away the contribution is zero.
-    const grid = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    const points = estimateDensity([5, 5], grid, 1);
-
-    const at5 = points.find((p) => p.x === 5);
-    const at0 = points.find((p) => p.x === 0);
-    const at10 = points.find((p) => p.x === 10);
-
-    assert.ok(at5, 'the grid includes x = 5');
-    assertClose(at5.y, 0.75);
-    assertClose(at0.y, 0);
-    assertClose(at10.y, 0);
+describe('bandLayout (even, non-overlapping session bands)', () => {
+  it('a single band fills the plot and sits on the baseline', () => {
+    const bands = bandLayout(1, 600);
+    assert.equal(bands.length, 1);
+    assert.equal(bands[0].slot, 0);
+    assertClose(bands[0].bandHeight, 600);
+    assertClose(bands[0].baseline, 600);
+    assertClose(bands[0].top, 0);
   });
 
-  it('the Epanechnikov kernel is 0.75/k at the origin and 0 beyond the band', () => {
-    const kernel = kernelEpanechnikov(2);
-    assertClose(kernel(0), 0.75 / 2);
-    assertClose(kernel(2), 0);
-    assertClose(kernel(3), 0);
+  it('three bands split the height evenly, slot 0 at the bottom', () => {
+    const bands = bandLayout(3, 300);
+    assert.deepEqual(bands.map((b) => b.slot), [0, 1, 2]);
+    for (const band of bands) assertClose(band.bandHeight, 100);
+    assert.deepEqual(bands.map((b) => b.baseline), [300, 200, 100]);
+    assert.deepEqual(bands.map((b) => b.top), [200, 100, 0]);
   });
 
-  it('ignores a missing sample instead of flattening the estimate as zero', () => {
-    const grid = [0, 5, 10];
-    const points = estimateDensity([5, null, 5], grid, 1);
-    const at5 = points.find((p) => p.x === 5);
-    assertClose(at5.y, 0.75);
-  });
-});
-
-describe('densityGrid and bandwidth (the domain setRange drives)', () => {
-  it('spans the range with the fixed grid point count and the exact endpoints', () => {
-    const grid = densityGrid({ min: 0, max: 7000 });
-    assert.equal(grid.length, GRID_POINTS);
-    assert.equal(grid[0], 0);
-    assert.equal(grid[grid.length - 1], 7000);
-    for (let i = 1; i < grid.length; i += 1) {
-      assert.ok(grid[i] > grid[i - 1], 'the grid is strictly increasing');
+  it('clamps a non-positive count to a single band instead of dividing by zero', () => {
+    for (const count of [0, -3, null, undefined]) {
+      const bands = bandLayout(count, 240);
+      assert.equal(bands.length, 1);
+      assertClose(bands[0].bandHeight, 240);
     }
   });
-
-  it('returns an empty grid for a degenerate range', () => {
-    assert.deepEqual(densityGrid({ min: 5, max: 5 }), []);
-    assert.deepEqual(densityGrid({ min: 5, max: 3 }), []);
-  });
-
-  it('scales the kernel bandwidth with the value span', () => {
-    const narrow = bandwidthFor({ min: 0, max: 100 });
-    const wide = bandwidthFor({ min: 0, max: 7000 });
-    assert.ok(wide > narrow, 'a wider domain gets a wider kernel');
-    assertClose(narrow, 100 / 16);
-  });
 });
 
-describe('ridgeLayout (row offsets and the overlap arithmetic)', () => {
-  it('a single session fills the whole plot and starts flat at the baseline', () => {
-    const rows = ridgeLayout(1, 600, OVERLAP);
-    assert.equal(rows.length, 1);
-    assertClose(rows[0].bandHeight, 600 / (1 + OVERLAP));
-    assertClose(rows[0].ridgeHeight, rows[0].bandHeight * (1 + OVERLAP));
-    assertClose(rows[0].baseline, 600);
-    assertClose(rows[0].baseline - rows[0].ridgeHeight, 0);
+describe('maxFraction (the shared parity number)', () => {
+  it('returns the largest normalized value across every session', () => {
+    const domain = { min: 0, max: 1000 };
+    assertClose(maxFraction([[0, 250], [500, 1000]], domain), 1);
+    assertClose(maxFraction([[0, 250], [500, 900]], domain), 0.9);
   });
 
-  it('three sessions stack with even spacing and no clipping at the top', () => {
-    const rows = ridgeLayout(3, 600, OVERLAP);
-    assert.equal(rows.length, 3);
-    const band = rows[0].bandHeight;
-    assertClose(band, 600 / (3 + OVERLAP));
-    assertClose(rows[0].ridgeHeight, band * (1 + OVERLAP));
-
-    assert.deepEqual(rows.map((r) => r.slot), [0, 1, 2]);
-    assertClose(rows[1].baseline, rows[0].baseline - band);
-    assertClose(rows[2].baseline, rows[1].baseline - band);
-    // the top ridge's peak lands exactly on y = 0
-    assertClose(rows[2].baseline - rows[2].ridgeHeight, 0);
-    // and the bottom ridge stays inside the plot
-    assertClose(rows[0].baseline, 600);
-  });
-
-  it('ten sessions still fit without clipping or scrollbars', () => {
-    const rows = ridgeLayout(10, 600, OVERLAP);
-    assert.equal(rows.length, 10);
-    const band = rows[0].bandHeight;
-    assertClose(band, 600 / (10 + OVERLAP));
-    assert.ok(rows[0].ridgeHeight > band, 'a ridge tilts above its own band');
-    assertClose(rows[9].baseline - rows[9].ridgeHeight, 0);
-    assertClose(rows[0].baseline, 600);
+  it('returns 0 when there is nothing to measure', () => {
+    assertClose(maxFraction([], { min: 0, max: 1000 }), 0);
+    assertClose(maxFraction([[]], { min: 0, max: 1000 }), 0);
   });
 });
 
@@ -344,57 +284,6 @@ describe('tickStep and niceDomain (nice 1/2/5 ticks)', () => {
       assertClose(tick % n.step, 0, 1e-6);
     }
     assert.ok(n.ticks[0] === n.min && n.ticks[n.ticks.length - 1] === n.max);
-  });
-});
-
-describe('sharedDensityPeak and normaliseHeight (vertical fit)', () => {
-  it('returns the single largest density across every ridge', () => {
-    const peak = sharedDensityPeak([
-      [{ x: 0, y: 0 }, { x: 1, y: 0.3 }],
-      [{ x: 0, y: 0 }, { x: 1, y: 0.75 }, { x: 2, y: 0.1 }],
-    ]);
-    assertClose(peak, 0.75);
-  });
-
-  it('maps the global peak to exactly one row height', () => {
-    const peak = 0.75;
-    const rowHeight = 120;
-    assertClose(normaliseHeight(peak, peak, rowHeight), rowHeight);
-  });
-
-  it('clamps a value taller than the row (peak over the row) to the row height', () => {
-    // y > peak would overfill the row; the shared scale clamps it so the
-    // tallest ridge never exceeds its row.
-    assertClose(normaliseHeight(1.5, 1.0, 120), 120);
-    assertClose(normaliseHeight(0.5, 1.0, 120), 60);
-  });
-
-  it('guards a zero peak and a zero row height', () => {
-    assertClose(normaliseHeight(5, 0, 120), 0);
-    assertClose(normaliseHeight(5, 1, 0), 0);
-  });
-});
-
-describe('normalizeValue (the one clamp both renderers use)', () => {
-  it('maps the midpoint of a range to 0.5', () => {
-    assertClose(normalizeValue(3500, { min: 0, max: 7000 }), 0.5);
-    assertClose(normalizeValue(1.5, { min: 1, max: 2 }), 0.5);
-  });
-
-  it('clamps below the min to 0 and above the max to 1', () => {
-    assertClose(normalizeValue(-50, { min: 0, max: 100 }), 0);
-    assertClose(normalizeValue(150, { min: 0, max: 100 }), 1);
-  });
-
-  it('returns 0 for a non-finite sample', () => {
-    assertClose(normalizeValue(NaN, { min: 0, max: 100 }), 0);
-    assertClose(normalizeValue(null, { min: 0, max: 100 }), 0);
-    assertClose(normalizeValue(undefined, { min: 0, max: 100 }), 0);
-    assertClose(normalizeValue(Infinity, { min: 0, max: 100 }), 0);
-  });
-
-  it('returns 0 for a degenerate span instead of dividing by zero', () => {
-    assertClose(normalizeValue(5, { min: 5, max: 5 }), 0);
   });
 });
 

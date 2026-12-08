@@ -151,21 +151,16 @@ def test_the_d3_view_geometry_suite_passes():
     assert "# fail 0" in result.stdout
 
 
-def test_d3_mode_moves_the_hud_out_of_the_way_of_the_plot():
-    """Regression guard for the toolbar layout: in d3 mode the floating panel
-    must become a top toolbar, never an overlay sitting on top of the bands."""
+def test_d3_mode_fills_the_plot_area_without_an_overlay():
+    """The HUD is now one toolbar in both renderers (see the test above), so what
+    still needs guarding is that neither scene draws over it: no fixed overlay
+    and no leftover renderer-specific HUD rule."""
     html = (STATIC / "index.html").read_text()
 
-    # the layout is switched by a body attribute, so three.js keeps its panel
-    assert "data-render" in html
-
-    # in d3 mode the HUD is a full-width top toolbar, not a fixed overlay
-    assert 'body[data-render="d3"] #hud' in html
-    assert "position: static" in html
-    assert "flex-wrap: wrap" in html
-
-    # and the SVG fills the space below it instead of being fixed over it
-    assert 'body[data-render="d3"] #d3-scene' in html
+    assert "data-render" in html  # app.js still tags the body for the JS side
+    d3_scene = re.search(r'#d3-scene\s*\{(.*?)\}', html, re.S)
+    assert d3_scene and "position: fixed" not in d3_scene.group(1)
+    assert not re.search(r'body\[data-render="d3"\]', html)
     assert "flex: 1 1 auto" in html
 
 
@@ -197,3 +192,49 @@ def test_window_dashboard_debug_returns_the_documented_keys_in_both_modes():
         assert key in terrain, f"three.js debug() missing {key}"
     for key in ("renderer", "domain", "order", "sessions", "heights"):
         assert key in d3view, f"d3 debug() missing {key}"
+
+
+def test_the_hud_carries_the_mode_and_window_controls():
+    html = (STATIC / "index.html").read_text()
+
+    # a two-position mode control: the whole history, or the last N seconds
+    assert re.search(r'<select[^>]+id="mode"', html)
+    assert 'for="mode"' in html
+    assert re.search(r'<option[^>]*value="all-time"[^>]*selected', html)
+    assert re.search(r'<option[^>]*value="rolling"', html)
+    # and the window length, in seconds
+    assert re.search(r'<input[^>]+id="window"', html)
+    assert 'for="window"' in html
+
+
+def test_the_window_control_is_only_usable_in_rolling_mode():
+    html = (STATIC / "index.html").read_text()
+
+    # app.js mirrors the mode onto the body so CSS can hide the window field
+    # without a second layout path; the field starts hidden because all-time is
+    # the default.
+    assert "data-mode" in html
+    assert "setAttribute('data-mode'" in html
+    assert re.search(r'\[data-mode="all-time"\][^{]*\{[^}]*display:\s*none', html)
+
+
+def test_the_same_hud_sits_on_top_in_both_renderers():
+    html = (STATIC / "index.html").read_text()
+
+    # One HUD for both renderers: the base rule already lays it out as a bar
+    # across the top, so there is no renderer-specific HUD layout to drift.
+    hud_rule = re.search(r'#hud\s*\{(.*?)\}', html, re.S)
+    assert hud_rule, "no #hud rule"
+    hud = hud_rule.group(1)
+    assert "position: fixed" not in hud
+    assert "flex" in hud
+    assert not re.search(r'body\[data-render="d3"\]\s+#hud\s*\{', html)
+
+
+def test_app_js_wires_the_mode_and_window_to_the_data_layer():
+    source = (STATIC / "js" / "app.js").read_text()
+
+    assert "setMode(" in source
+    assert "setWindow(" in source
+    assert "getElementById('mode')" in source
+    assert "getElementById('window')" in source

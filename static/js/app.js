@@ -15,6 +15,8 @@ const statusEl = document.getElementById('status');
 const signalSelect = document.getElementById('signal');
 const rendererSelect = document.getElementById('renderer');
 const stackInput = document.getElementById('max-stack');
+const modeSelect = document.getElementById('mode');
+const windowInput = document.getElementById('window');
 const recordButton = document.getElementById('record');
 
 const RENDER_STORAGE_KEY = 'obd.render';
@@ -110,6 +112,26 @@ function applyStatus(state) {
   setStatus(recording ? 'recording' : 'live', recording ? 'rec' : 'ok');
 }
 
+// The window controls. "mode" and the seconds value live in the data layer so
+// both renderers and a reload agree; app.js only mirrors them.
+function windowSeconds() {
+  windowInput.value = manager.setWindow(windowInput.value);
+  return manager.windowSeconds;
+}
+
+// The body attribute drives the CSS that hides the window field in all-time
+// mode; the pre-paint script already set it for the first frame.
+function syncModeChrome() {
+  document.body.setAttribute('data-mode', manager.mode);
+}
+
+// Only the D3 view maps samples onto a time axis; three.js draws whatever the
+// data layer already trimmed. The capability check keeps one call path.
+function applyWindowToRenderer() {
+  if (typeof terrain.setWindow !== 'function') return;
+  terrain.setWindow(manager.mode === 'rolling' ? manager.windowSeconds : null);
+}
+
 function populateSignals(signals) {
   signalSelect.replaceChildren();
   for (const signal of signals) {
@@ -134,6 +156,20 @@ function bindControls() {
   stackInput.addEventListener('change', () => {
     // setMaxStack clamps, so echo the value the manager actually took.
     stackInput.value = manager.setMaxStack(stackInput.value);
+  });
+
+  modeSelect.addEventListener('change', () => {
+    const mode = manager.setMode(modeSelect.value);
+    modeSelect.value = mode;
+    syncModeChrome();
+    applyWindowToRenderer();
+  });
+
+  windowInput.addEventListener('change', () => {
+    // setWindow clamps: junk falls back to the default window, and the field
+    // echoes whatever the manager actually took.
+    windowInput.value = String(windowSeconds());
+    applyWindowToRenderer();
   });
 
   recordButton.addEventListener('click', async () => {
@@ -167,6 +203,13 @@ async function main() {
     onStatus: applyStatus,
   });
   window.dataManager = manager; // devtools console, and the e2e probe
+
+  // The manager already read the persisted mode and window; show what it took
+  // so a reload looks like the last session.
+  modeSelect.value = manager.mode;
+  windowInput.value = String(manager.windowSeconds);
+  syncModeChrome();
+  applyWindowToRenderer();
 
   bindControls();
 

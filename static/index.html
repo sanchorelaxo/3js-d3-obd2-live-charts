@@ -19,21 +19,40 @@
         color: var(--text);
         overflow: hidden;
       }
-      #scene { display: block; width: 100vw; height: 100vh; }
+      /* One layout for both renderers: a slim toolbar across the top and the
+         scene filling everything below it, so the controls sit in the same
+         place whether three.js or d3 is drawing. */
+      body { display: flex; flex-direction: column; }
+      #scene {
+        display: block;
+        width: 100%;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
       #scene[hidden] { display: none; }
-      #d3-scene { position: fixed; inset: 0; }
+      #d3-scene { position: relative; flex: 1 1 auto; min-height: 0; }
       #d3-scene[hidden] { display: none; }
       #hud {
-        position: fixed;
-        top: 16px;
-        left: 16px;
-        width: 268px;
-        padding: 12px 14px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 16px;
+        padding: 6px 12px;
         background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        backdrop-filter: blur(6px);
+        border-bottom: 1px solid var(--line);
       }
+      #hud h1 { margin: 0; }
+      #hud .hint { margin: 0; }
+      #hud .controls { display: contents; }
+      #hud .row { display: flex; align-items: center; gap: 6px; }
+      #hud .row label { white-space: nowrap; }
+      #hud button { padding: 4px 10px; }
+      #hud #status { margin-top: 0; }
+      #hud input[type="number"] { width: 72px; }
+      /* the window length only means something in rolling mode; app.js mirrors
+         the mode onto the body so the field can go away without a second
+         layout path */
+      [data-mode="all-time"] .window-row { display: none; }
       h1 {
         margin: 0 0 2px;
         font-size: 14px;
@@ -41,9 +60,7 @@
         letter-spacing: 0.04em;
         text-transform: uppercase;
       }
-      .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
-      .controls { display: grid; gap: 8px; }
-      .row { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; }
+      .hint { color: var(--muted); font-size: 12px; }
       label { color: var(--muted); font-size: 12px; }
       select, input, button {
         font: inherit;
@@ -53,8 +70,7 @@
         border-radius: 6px;
         padding: 4px 6px;
       }
-      input[type="number"] { width: 100%; }
-      button { grid-column: 1 / -1; cursor: pointer; padding: 6px 8px; }
+      button { cursor: pointer; }
       button:hover:not(:disabled) { border-color: #33507e; }
       button:disabled { opacity: 0.55; cursor: progress; }
       button[data-recording="true"] {
@@ -75,48 +91,6 @@
       #status[data-tone="error"] { color: #ff8f8f; border-color: #5c2424; }
       #status[data-tone="rec"] { color: #ff9a9a; border-color: #7a2b2b; }
 
-      /* d3 mode: the floating HUD panel becomes a slim horizontal toolbar
-         across the top, and the SVG fills everything below it. Selected by a
-         body attribute set before first paint (so the panel never flashes over
-         the plot), so app.js's element ids and wiring are untouched and the
-         three.js view keeps its existing floating panel. */
-      body[data-render="d3"] { display: flex; flex-direction: column; }
-      body[data-render="d3"] #hud {
-        position: static;
-        top: auto;
-        left: auto;
-        width: 100%;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px 16px;
-        padding: 6px 12px;
-        background: var(--panel);
-        border: none;
-        border-bottom: 1px solid var(--line);
-        border-radius: 0;
-        backdrop-filter: none;
-      }
-      body[data-render="d3"] #hud h1 { margin: 0; }
-      body[data-render="d3"] #hud .hint { margin: 0; color: var(--muted); }
-      body[data-render="d3"] #hud .controls {
-        display: contents; /* rows and the record button become toolbar items */
-      }
-      body[data-render="d3"] #hud .row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      body[data-render="d3"] #hud .row label { white-space: nowrap; }
-      body[data-render="d3"] #hud button { grid-column: auto; padding: 4px 10px; }
-      body[data-render="d3"] #hud #status { margin-top: 0; }
-      body[data-render="d3"] #hud input[type="number"] { width: 64px; }
-      body[data-render="d3"] #d3-scene {
-        position: relative;
-        inset: auto;
-        flex: 1 1 auto;
-        min-height: 0;
-      }
     </style>
     <script type="importmap">
       {
@@ -136,14 +110,20 @@
       (function () {
         var body = document.body;
         if (!body) return;
-        var mode = null;
+        var render = null;
+        var windowMode = 'all-time';
         try {
           var q = new URLSearchParams(window.location.search).get('render');
-          if (q === 'd3' || q === 'three') mode = q;
-          else mode = window.localStorage.getItem('obd.render');
+          if (q === 'd3' || q === 'three') render = q;
+          else render = window.localStorage.getItem('obd.render');
+          // documented default is all-time; the persisted choice wins
+          if (window.localStorage.getItem('obd.mode') === 'rolling') {
+            windowMode = 'rolling';
+          }
         } catch (e) { /* storage unavailable */ }
-        if (mode !== 'd3' && mode !== 'three') mode = 'three';
-        body.setAttribute('data-render', mode);
+        if (render !== 'd3' && render !== 'three') render = 'three';
+        body.setAttribute('data-render', render);
+        body.setAttribute('data-mode', windowMode);
       })();
     </script>
     <div id="hud">
@@ -164,6 +144,17 @@
         <div class="row">
           <label for="max-stack">max slices</label>
           <input id="max-stack" type="number" min="1" max="50" step="1" value="6" />
+        </div>
+        <div class="row">
+          <label for="mode">mode</label>
+          <select id="mode">
+            <option value="all-time" selected>all-time</option>
+            <option value="rolling">rolling</option>
+          </select>
+        </div>
+        <div class="row window-row">
+          <label for="window">window (s)</label>
+          <input id="window" type="number" min="5" max="86400" step="5" value="60" />
         </div>
         <button id="record" type="button" data-recording="false">record</button>
       </div>

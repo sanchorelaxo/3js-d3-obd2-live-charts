@@ -1,0 +1,151 @@
+# Rolling window vs all-time
+
+## Problem
+
+The dashboard always shows a recording's full extent. There is no way to watch
+the last N seconds of each drive with the tail pinned to "now" and the body
+scrolling left as new samples land. A user mid- or post-drive wants a moving
+time window, not the whole history.
+
+## Goal
+
+Add a two-position mode control to the HUD: `all-time` (today's behavior) and
+`rolling` (a moving time window). In rolling mode the visible time range is
+pinned to the latest sample of every session, and the range advances with
+time, so the chart body appears to slide left as new time entries arrive.
+
+Rules that came out of clarification:
+
+- Both renderers get the mode, and they must keep matching. No divergence.
+- "Pinned to latest" is per-session: each session shows its own tail of the
+  last N seconds, aligned at its own latest sample. No shared wall-clock axis
+  across sessions.
+- The window size is user-adjustable from the menu, expressed in the same
+  units the chart's x-axis uses (seconds).
+
+## HUD layout (approved change)
+
+The control bar must stay a slim horizontal bar pinned to the top in BOTH
+renderers. Today `#hud` is a floating panel at top-left in three.js mode and a
+full-width top toolbar only under `body[data-render="d3"]`. Unify on the top
+toolbar: remove the floating-panel layout as the default so the menu no longer
+changes between renderers. New `mode` and `window` controls join that one top
+bar and read the same in both modes.
+
+## Non-goals
+
+- A linked "focus" window with a d3.brush viewport (the extra feature in the
+  referenced gist). Only the moving window is in scope.
+- Pausing the window or scrubbing history. The window always tracks "now".
+- Changing how samples are recorded or stored. The pipeline already stamps
+  UTC `ts` on every sample; this feature only stops throwing it away.
+
+## Current state that blocks this
+
+- The frontend throws timestamps away. `DataManager._load()` maps sample points
+  to `finiteOrNull(point.value)` and drops `point.ts`; the live `/ws` `sample`
+  frame is reduced to `frame[signalKey]` the same way. So `series` holds
+  `{startedAt, values: {key: number[]}}` with no time axis at all.
+- The REST API already returns per-sample `ts` (`GET /api/sessions/{id}/samples`
+  yields `[{ts: iso, value}]` ascending), and the WS `sample` frame carries
+  `ts` as an ISO string. Nothing needs to change server-side.
+- The three.js terrain treats X as "one column per sample index, stretched to
+  fit the whole recording" (`sampleValue(values, column, columns)` indexes into
+  the array). There is no time domain in the renderer.
+
+## Design
+
+### 1. Thread time through the data layer
+
+`DataManager` keeps a parallel time axis. A series becomes:
+
+```js
+{ startedAt, ts: number[], values: { key: number[] } }
+```
+
+where `ts[i]` is the epoch-ms of `values[key][i]`. `_load()` reads `point.ts`
+(parsing the ISO string once, guarding non-finite) alongside `point.value`;
+the WS handler appends `Date.parse(frame.ts)` alongside the signal value.
+`ts` and `values` stay the same length by construction. Null/non-finite values
+still become `null` so the renderers' existing `sampleValue` finite-guard keeps
+working; a null value still occupies its time slot.
+
+Pure helpers land in `d3project.js` (already the no-DOM math home shared by both
+renderers) so `node --test` can exercise them:
+
+- `latestTs(series)` -> the max finite `ts`, or null.
+- `windowStart(latestTs, seconds)` -> latest - seconds*1000.
+- `trimToWindow(series, seconds)` -> the slice of `ts`/`values` whose `ts`
+  is `>= latest - seconds*1000`, or the whole series when `seconds` is null
+  or the series is shorter than the window. Preserves the pair.
+
+This is the one real behavior change in `data.js`, and it is additive: when the
+mode is `all-time`, `windowStart` is passed `null` and nothing is trimmed.
+
+### 2. Mode and window state
+
+Two new HUD controls inside `.controls`, so both renderers share them:
+
+- A `select#mode` with `all-time` (default) and `rolling`.
+- A `select#window` with durations in seconds, e.g. 30, 60, 120, 300, 600.
+  Visible/chosen in rolling mode; disabled (or hidden) in all-time.
+
+State lives in a small module (or on `DataManager`) as
+`{ mode: 'all-time' | 'rolling', windowSeconds: number }`, persisted like the
+renderer choice under `obd.mode` / `obd.windowSeconds`. The renderer asks the
+data layer for windowed series rather than reaching into state, so both
+renderers read the same trimmed data and cannot diverge.
+
+### 3. Renderers
+
+Both renderers stop assuming "X = sample index over the full array". Instead
+they receive series that are already trimmed to the window, and they index X by
+the *windowed* length. Because trimming is per-session and aligned at each
+session's latest sample, a rolling 60s window maps identically onto the d3 SVG
+x-axis and the three.js terrain width: in rolling mode the right edge is "now",
+the left edge is "now minus 60s", for every session.
+
+- d3: `D3Visualizer._refresh()` (and its empty/axis paths) uses the windowed
+  series. No new scale is needed; the x-axis already spans the plotted data.
+- three.js: `TerrainVisualizer` keeps its fixed `SEGMENTS`; it samples the
+  windowed `values` by index in `[0, windowedLength)`, exactly as it does
+  today, so geometry does not change shape, only the slice it renders.
+
+The "scroll left" appearance falls out of re-rendering as new samples arrive:
+the window advances, the oldest sample leaves the left edge, the newest enters
+the right.
+
+### 4. How "now" advances
+
+The live stream already delivers `ts` on every sample frame, so the window
+follows real wall-clock time while recording. For the short age-out visual
+between samples, the renderer can re-center its time axis on `Date.now()` on
+each refresh (the gist's 200ms `setInterval`), but the data boundary (what is
+trimmed) is driven by the arriving sample `ts`, not by a timer. In practice the
+simplest correct version is: re-trim and re-render on each WS frame, and let a
+per-render `Date.now()` drift the axis between frames only if it is cheap. The
+first cut does the re-render on frames only; the axis-drift between frames is a
+possible follow-up, not the core.
+
+## Acceptance criteria
+
+1. HUD shows a `mode` control (all-time default) and a `window` control
+   (seconds, visible/enabled in rolling mode).
+2. In all-time mode, both renderers behave exactly as today (regression).
+3. In rolling mode (60s window, 6 sessions), every session shows at most the
+   last 60s of its own samples; the right edge is that session's latest sample.
+4. Both renderers show the same trimmed data: switching renderers mid-rolling
+   does not change which samples are visible.
+5. When a live sample arrives, the window advances; the oldest point leaves and
+   the newest appears, so the body scrolls left.
+6. Choosing a larger/smaller window widens/narrows what is visible in both
+   renderers by the same amount.
+
+## Risks and open items
+
+- The `ts` parse must be cheap and correct; `Date.parse` is fine at 1 Hz even
+  over a long recording (a 600s window is ~600 points).
+- Duplicate `ts` (the index is deliberately non-unique) must not break the
+  trim; `>=` comparison handles it, and equal-timestamp points stay together.
+- Non-monotonic `ts` on a live frame is treated as a display artifact, not
+  an error: the trim is a filter, never a reordering.

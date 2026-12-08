@@ -15,14 +15,14 @@ import argparse
 import math
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pymongo import MongoClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from server.schema import (  # noqa: E402
+from server.schema import (
     SAMPLES,
     SAMPLES_INDEXES,
     SESSIONS,
@@ -37,7 +37,7 @@ SIGNALS = ("rpm", "speed", "load")
 
 
 def seed(db, session_count, sample_count):
-    started = datetime.now(timezone.utc) - timedelta(hours=session_count)
+    started = datetime.now(UTC) - timedelta(hours=session_count)
     ids = []
     for session_index in range(session_count):
         session_start = started + timedelta(hours=session_index)

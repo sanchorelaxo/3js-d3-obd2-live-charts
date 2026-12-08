@@ -4,9 +4,8 @@ Runs against the real Mongo in the podman container, using a throwaway
 `obd_dashboard_test` database so the real recordings are never touched.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-import pymongo
 import pytest
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure
@@ -56,7 +55,7 @@ def _ixscan_names(node, found):
 
 
 def _now(offset_s=0):
-    return datetime.now(timezone.utc) + timedelta(seconds=offset_s)
+    return datetime.now(UTC) + timedelta(seconds=offset_s)
 
 
 def test_ensure_schema_creates_samples_compound_index(db):

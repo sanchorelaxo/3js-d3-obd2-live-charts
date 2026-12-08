@@ -74,7 +74,9 @@ class SessionManager:
         )
         if result.matched_count == 0:
             return False
-        if self._active_id is target:
+        # Value equality, not identity: the caller's ObjectId is a different
+        # instance from the one the insert returned.
+        if self._active_id is not _UNSET and self._active_id == target:
             self._active_id = None
         return True
 

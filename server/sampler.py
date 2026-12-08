@@ -11,14 +11,11 @@ exceptions, so one flaky PID cannot take the dashboard down.
 
 import time
 
-# signal key (the contract the API and frontend share) -> vendored PID names,
-# most preferred first. `load` is absolute load per the spec (PID 43); PID 04
-# (calculated load) is the fallback for ECUs that do not publish PID 43.
-SIGNAL_COMMANDS = {
-    "rpm": ("RPM",),
-    "speed": ("SPEED",),
-    "load": ("ABSOLUTE_LOAD", "ENGINE_LOAD"),
-}
+from server.signals import PID_CANDIDATES
+
+# signal key -> vendored PID names, most preferred first. Owned by
+# server/signals.py so the API table and the sampler cannot disagree.
+SIGNAL_COMMANDS = PID_CANDIDATES
 
 CAR_CONNECTED = "Car Connected"
 

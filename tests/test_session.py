@@ -139,6 +139,20 @@ def test_stop_session_is_idempotent_for_a_session_already_stopped(manager, clock
     assert manager._db[SESSIONS].find_one({"_id": session_id})["ended_at"] == ended_at
 
 
+def test_stopping_by_value_clears_active_when_the_caller_has_its_own_object_id(
+    manager, db, clock
+):
+    """The API passes an ObjectId parsed from the URL, not the one the insert
+    returned; identity comparison would leave the recording looking open."""
+    from bson import ObjectId
+
+    session_id = manager.start_session()
+    from_url = ObjectId(str(session_id))
+
+    assert manager.stop_session(from_url) is True
+    assert manager.active() is None
+
+
 def test_a_new_manager_resumes_the_recording_left_open_in_the_database(db, clock):
     first = SessionManager(db, clock=clock)
     session_id = first.start_session()

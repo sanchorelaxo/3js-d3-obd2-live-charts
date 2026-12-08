@@ -1,0 +1,83 @@
+"""The controls contract, and the JS behaviour suite wired into pytest.
+
+The DOM wiring itself can only be proven in a browser (Task 10's headless
+check). What is worth pinning here is that the controls the spec asks for
+exist, that app.js is the file that binds them, and that the data layer's
+real behaviour tests actually run as part of `pytest`.
+"""
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "static"
+
+
+def test_the_page_carries_every_control_the_spec_names():
+    html = (STATIC / "index.html").read_text()
+
+    assert re.search(r"<select[^>]+id=\"signal\"", html)
+    assert re.search(r"<input[^>]+id=\"max-stack\"", html)
+    assert 'type="number"' in html
+    assert re.search(r"<button[^>]+id=\"record\"", html)
+    # the "car offline" state needs a place to land
+    assert re.search(r"id=\"status\"", html)
+
+
+def test_the_controls_are_reachable_without_a_mouse_only_path():
+    html = (STATIC / "index.html").read_text()
+
+    # a <select> and a <button> are focusable; each needs an accessible name
+    assert 'for="signal"' in html
+    assert 'for="max-stack"' in html
+    assert re.search(r"<button[^>]*>record", html)
+
+
+def test_app_js_wires_the_data_layer_to_the_controls():
+    source = (STATIC / "js" / "app.js").read_text()
+
+    assert "DataManager" in source
+    assert "hydrate(" in source
+    assert "connect()" in source
+    for control in ("signal", "max-stack", "record"):
+        assert control in source, control
+    assert "startRecording" in source
+    assert "stopRecording" in source
+    assert "setSignal" in source
+    assert "setMaxStack" in source
+    # the offline state must not wipe the scene
+    assert "offline" in source
+
+
+def test_the_bootstrap_uses_the_vendored_modules_rather_than_a_cdn():
+    source = (STATIC / "js" / "app.js").read_text()
+
+    assert not re.search(r"https?://", source)
+
+
+def test_the_terrain_can_ask_for_a_redraw():
+    """DataManager calls terrain.invalidate() after every batch of frames."""
+    terrain = (STATIC / "js" / "terrain.js").read_text()
+    dashboard = (STATIC / "js" / "dashboard.js").read_text()
+
+    assert re.search(r"invalidate\s*\(", terrain)
+    assert "onInvalidate" in dashboard
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_data_layer_behaviour_suite_passes():
+    """DataManager is plain JS, so its tests run for real under node."""
+    result = subprocess.run(
+        ["node", "--test", str(ROOT / "tests" / "test_data_manager.mjs")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "# fail 0" in result.stdout

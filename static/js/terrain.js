@@ -72,6 +72,12 @@ export class TerrainVisualizer {
     return total;
   }
 
+  // The data layer redraws on its own schedule; it only needs the owner of the
+  // canvas to know a frame is now stale.
+  invalidate() {
+    if (typeof this.onInvalidate === 'function') this.onInvalidate();
+  }
+
   setRange(range) {
     if (!range) return;
     const { min, max } = range;

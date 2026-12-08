@@ -1,0 +1,9 @@
+{
+  "name": "obd-dashboard-static",
+  "private": true,
+  "type": "module",
+  "description": "The served frontend. No bundler, no runtime deps: three.js is vendored under js/vendor. 'type: module' lets node load js/*.js directly for the tests in ../../tests.",
+  "scripts": {
+    "test": "node --test ../tests/test_data_manager.mjs"
+  }
+}

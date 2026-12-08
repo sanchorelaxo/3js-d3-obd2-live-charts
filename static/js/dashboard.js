@@ -51,6 +51,8 @@ export class Dashboard3D {
     this.scene.add(grid);
 
     this.terrain = new TerrainVisualizer(this.scene);
+    // Geometry changes do not draw themselves: the terrain asks here.
+    this.terrain.onInvalidate = () => this.invalidate();
 
     this._dirty = true;
     this._running = false;

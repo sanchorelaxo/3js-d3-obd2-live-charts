@@ -20,12 +20,12 @@
         overflow: hidden;
       }
       #scene { display: block; width: 100vw; height: 100vh; }
-      header {
+      #hud {
         position: fixed;
         top: 16px;
         left: 16px;
-        max-width: 420px;
-        padding: 10px 14px;
+        width: 268px;
+        padding: 12px 14px;
         background: var(--panel);
         border: 1px solid var(--line);
         border-radius: 8px;
@@ -38,10 +38,30 @@
         letter-spacing: 0.04em;
         text-transform: uppercase;
       }
-      p { margin: 0; color: var(--muted); font-size: 12px; }
+      .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+      .controls { display: grid; gap: 8px; }
+      .row { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; }
+      label { color: var(--muted); font-size: 12px; }
+      select, input, button {
+        font: inherit;
+        color: var(--text);
+        background: #0d1524;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 4px 6px;
+      }
+      input[type="number"] { width: 100%; }
+      button { grid-column: 1 / -1; cursor: pointer; padding: 6px 8px; }
+      button:hover:not(:disabled) { border-color: #33507e; }
+      button:disabled { opacity: 0.55; cursor: progress; }
+      button[data-recording="true"] {
+        color: #ff9a9a;
+        border-color: #7a2b2b;
+        background: #1d0f12;
+      }
       #status {
         display: inline-block;
-        margin-top: 6px;
+        margin-top: 10px;
         padding: 2px 8px;
         border: 1px solid var(--line);
         border-radius: 999px;
@@ -62,11 +82,22 @@
     </script>
   </head>
   <body>
-    <header>
+    <div id="hud">
       <h1>OBD terrain</h1>
-      <p>one slice per recording &middot; drag to orbit, scroll to zoom</p>
+      <p class="hint">one slice per recording &middot; drag to orbit, scroll to zoom</p>
+      <div class="controls">
+        <div class="row">
+          <label for="signal">signal</label>
+          <select id="signal"></select>
+        </div>
+        <div class="row">
+          <label for="max-stack">max slices</label>
+          <input id="max-stack" type="number" min="1" max="50" step="1" value="6" />
+        </div>
+        <button id="record" type="button" data-recording="false">record</button>
+      </div>
       <span id="status">loading...</span>
-    </header>
+    </div>
     <canvas id="scene"></canvas>
     <script type="module" src="./js/app.js"></script>
   </body>

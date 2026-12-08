@@ -1,0 +1,32 @@
+[project]
+name = "obd-dashboard"
+version = "0.1.0"
+description = "Real-time 3D terrain dashboard for OBD-II data"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pymongo>=4.10",
+    # pulled in by the vendored python-OBD fork (vendor/obd)
+    "pint>=0.24",
+    "pyserial>=3.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.27",
+]
+
+[tool.uv]
+# Non-package project: the app is run from the repo root (`uv run uvicorn ...`),
+# so there is nothing to install and no build backend to keep happy.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = [
+    # The vendored python-OBD registers its unit definitions twice on import.
+    "ignore:Redefining:UserWarning:pint.util",
+]

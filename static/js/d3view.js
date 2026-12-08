@@ -24,9 +24,14 @@ import {
   densityGrid,
   disambiguateLabels,
   estimateDensity,
+  fitDomain,
   meanColor,
+  niceDomain,
+  normaliseHeight,
   ridgeLayout,
+  ridgeOpacity,
   sessionLabel,
+  sharedDensityPeak,
   sortNewestFirst,
 } from './d3project.js';
 
@@ -40,7 +45,15 @@ const EDGE = '#e8f0fb'; // thin bright top edge of each filled ridge
 const BASELINE = '#142230'; // faint per-row baseline
 const LABEL = '#cfe3ff';
 const LABEL_MUTED = '#8aa2c0';
-const RIDGE_OPACITY = 0.85;
+
+// The x domain is fitted to the visible samples (see fitDomain) with this
+// padding either side of the span, rather than the full sensor range.
+const FIT_PADDING = 0.04;
+
+// A thin gutter at the top (the top ridge's peak clears the edge by its
+// height) and above the x axis (the bottom ridge never touches the axis line).
+const TOP_CLEAR = 12;
+const BOTTOM_CLEAR = 10;
 
 function rgb(c) {
   return `rgb(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)})`;
@@ -56,6 +69,10 @@ export class D3Visualizer {
     this.slices = new Map();
     this.liveId = null;
     this._svg = null;
+    // The fitted x domain, recomputed only when the set of sessions changes
+    // (build/remove/trim/setRange/clear), not on every live tick.
+    this._domain = null;
+    this._domainDirty = true;
     this._build();
     this._onResize = () => this._render();
     if (typeof window !== 'undefined') window.addEventListener('resize', this._onResize);
@@ -73,6 +90,7 @@ export class D3Visualizer {
     const { min, max } = range;
     if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
       this.range = { min, max };
+      this._domainDirty = true;
       this._render();
     }
   }
@@ -80,6 +98,7 @@ export class D3Visualizer {
   build({ id, startedAt, values = [] }) {
     if (this.slices.has(id)) return this.update(id, values);
     this.slices.set(id, { id, startedAt, values: values ? [...values] : [] });
+    this._domainDirty = true;
     this._render();
     return this.slices.get(id);
   }
@@ -95,6 +114,7 @@ export class D3Visualizer {
   remove(id) {
     if (!this.slices.has(id)) return false;
     this.slices.delete(id);
+    this._domainDirty = true;
     this._render();
     return true;
   }
@@ -123,6 +143,7 @@ export class D3Visualizer {
 
   clear() {
     this.slices.clear();
+    this._domainDirty = true;
     this._render();
   }
 
@@ -199,23 +220,42 @@ export class D3Visualizer {
     this._labels.selectAll('*').remove();
     this._hint.text('').attr('display', 'none');
 
+    // Fit the x domain to the data (min/max over every visible sample, padded,
+    // with a minimum span, clamped to the sensor bounds) and expand it to nice
+    // ticks. Recomputing is gated by _domainDirty so a live tick reuses the
+    // settled axis.
+    if (this._domainDirty || !this._domain) {
+      const lists = [];
+      for (const slice of this.slices.values()) lists.push(slice.values);
+      const fitted = fitDomain(lists, this.range, { padding: FIT_PADDING });
+      this._domain = niceDomain(fitted.min, fitted.max, 6);
+    }
+    this._domainDirty = false;
+    const domain = this._domain;
+
+    // Reserve the top/bottom gutters, then stack the rows in what remains.
+    const topClear = TOP_CLEAR;
+    const bottomClear = BOTTOM_CLEAR;
+    const area = Math.max(1, innerH - topClear - bottomClear);
+
     const shift = `translate(${this.margin.left}, ${this.margin.top})`;
+    const ridgeShift = `translate(${this.margin.left}, ${this.margin.top + topClear})`;
     this._grid.attr('transform', shift);
-    this._ridges.attr('transform', shift);
     this._axes.attr('transform', shift);
-    this._labels.attr('transform', shift);
+    this._ridges.attr('transform', ridgeShift);
+    this._labels.attr('transform', ridgeShift);
 
     // Newest first: rows[0] is the newest session (bottom, painted last).
     const rows = sortNewestFirst([...this.slices.values()]);
-    const layout = ridgeLayout(rows.length || 1, innerH, OVERLAP);
+    const layout = ridgeLayout(rows.length || 1, area, OVERLAP);
     const ridgeHeight = layout[0].ridgeHeight;
 
-    const x = d3.scaleLinear().domain([this.range.min, this.range.max]).range([0, innerW]);
-    const grid = densityGrid(this.range, GRID_POINTS);
-    const bandwidth = bandwidthFor(this.range);
+    const x = d3.scaleLinear().domain([domain.min, domain.max]).range([0, innerW]);
+    const grid = densityGrid({ min: domain.min, max: domain.max }, GRID_POINTS);
+    const bandwidth = bandwidthFor({ min: domain.min, max: domain.max });
     const rangeKey = this._rangeKey();
 
-    this._drawAxes(x, innerW, innerH);
+    this._drawAxes(x, domain.ticks, innerW, innerH, topClear);
 
     if (rows.length === 0) {
       this._drawEmpty(innerW, innerH);
@@ -224,26 +264,18 @@ export class D3Visualizer {
 
     // A shared density max keeps every ridge on the same y-scale (the gallery's
     // look): the tallest ridge fills the band, the rest stay proportional.
-    let maxDensity = 0;
-    const caches = rows.map((slice) => {
-      const cache = this._density(slice, grid, bandwidth, rangeKey);
-      for (const point of cache.points) {
-        if (point.y > maxDensity) maxDensity = point.y;
-      }
-      return cache;
-    });
-    if (!(maxDensity > 0)) maxDensity = 1;
-    const y = d3.scaleLinear().domain([0, maxDensity]).range([0, ridgeHeight]);
+    const caches = rows.map((slice) => this._density(slice, grid, bandwidth, rangeKey));
+    const peak = sharedDensityPeak(caches.map((cache) => cache.points));
 
     // Draw rows back-to-front (oldest first, newest last) so the newest/live
-    // ridge paints over the ones behind it -- the task's reversed draw order.
+    // ridge paints over the ones behind it, and fade the back rows for depth.
     for (let i = rows.length - 1; i >= 0; i -= 1) {
-      this._drawRidge(rows[i], layout[i], caches[i], x, y);
+      this._drawRidge(rows[i], layout[i], caches[i], x, peak, ridgeHeight, ridgeOpacity(i, rows.length));
     }
     this._drawLabels(rows, layout);
   }
 
-  _drawRidge(slice, slot, cache, x, y) {
+  _drawRidge(slice, slot, cache, x, peak, ridgeHeight, opacity) {
     const baseline = slot.baseline;
     const group = this._ridges.append('g').attr('class', 'ridge').attr('data-id', slice.id);
 
@@ -259,19 +291,20 @@ export class D3Visualizer {
       .curve(d3.curveBasis)
       .x((d) => x(d.x))
       .y0(baseline)
-      .y1((d) => baseline - y(d.y));
+      .y1((d) => baseline - normaliseHeight(d.y, peak, ridgeHeight));
 
     const line = d3.line()
       .curve(d3.curveBasis)
       .x((d) => x(d.x))
-      .y((d) => baseline - y(d.y));
+      .y((d) => baseline - normaliseHeight(d.y, peak, ridgeHeight));
 
-    // filled ridge, colored by the session's mean value (shared heightToColor)
+    // filled ridge, colored by the session's mean value (shared heightToColor),
+    // opacity ramped front-to-back
     group.append('path')
       .attr('class', 'ridge-area')
       .attr('d', area(cache.points))
       .attr('fill', cache.color)
-      .attr('fill-opacity', RIDGE_OPACITY)
+      .attr('fill-opacity', opacity)
       .attr('stroke', 'none');
 
     // thin bright top edge: only over the bump, so the flat zero-density tail
@@ -314,14 +347,12 @@ export class D3Visualizer {
     }
   }
 
-  _drawAxes(x, innerW, innerH) {
-    const ticks = x.ticks(6);
-
-    // vertical gridlines from the x axis, full plot height
+  _drawAxes(x, ticks, innerW, innerH, topClear) {
+    // vertical gridlines from the x axis, from the top gutter to the axis line
     for (const tick of ticks) {
       this._grid.append('line')
         .attr('x1', x(tick)).attr('x2', x(tick))
-        .attr('y1', 0).attr('y2', innerH)
+        .attr('y1', topClear).attr('y2', innerH)
         .attr('stroke', GRID)
         .attr('stroke-width', 1);
     }

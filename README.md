@@ -109,6 +109,13 @@ value through the same blue-to-red ramp the terrain height uses, so a drive
 maps to the same color family in both renderers. D3 itself is vendored and
 pinned at `static/js/vendor/`, so the dashboard stays fully offline.
 
+In `d3` mode the x-axis is fitted to the data — min and max over the visible
+samples, expanded to nice ticks with about 4% padding and a minimum span so a
+single sample cannot collapse the axis — instead of the full sensor range, and
+the controls are drawn as a slim horizontal toolbar so no ridge, axis, or label
+ever sits underneath them. The sensor range is still used only as an outer
+clamp.
+
 - URL param: `?render=d3` or `?render=three`.
 - Persisted in `localStorage` under the key `obd.render` (default `three`,
   so existing links and the e2e hook are unchanged).

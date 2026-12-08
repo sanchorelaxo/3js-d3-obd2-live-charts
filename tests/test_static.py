@@ -90,6 +90,19 @@ def test_the_d3_view_exports_the_same_renderer_contract():
         assert f"{method}(" in source, method
 
 
+def test_the_d3_view_uses_a_fitted_domain_and_a_front_to_back_depth_cue():
+    source = read("js/d3view.js")
+
+    # the x domain is fitted to the visible samples, not the sensor range
+    assert "fitDomain" in source
+    assert "niceDomain" in source
+    # the shared vertical scale normalises the tallest ridge to its row
+    assert "sharedDensityPeak" in source
+    assert "normaliseHeight" in source
+    # and the stack fades front-to-back without inventing new colors
+    assert "ridgeOpacity" in source
+
+
 def test_the_shared_color_ramp_lives_in_one_place_per_renderer():
     terrain = read("js/terrain.js")
     project = read("js/d3project.js")

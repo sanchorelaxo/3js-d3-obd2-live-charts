@@ -315,6 +315,28 @@ describe('DataManager signal and stack controls', () => {
     assert.equal(manager.signalKey, 'rpm');
   });
 
+  it('switches the range only after the new signal values are in place', async () => {
+    // The renderer refits the x domain when setRange fires, so a setRange that
+    // precedes the value swaps would fit the axis to the previous signal's
+    // numbers (clamped against the new range) instead of the new data.
+    const events = [];
+    const terrain = {
+      update(id, values) { events.push(['update', id, values.length]); },
+      setRange(range) { events.push(['setRange', range.min, range.max]); },
+      build() {}, trim() { return 0; }, invalidate() {},
+    };
+    const { manager } = makeManager({ terrain });
+    await manager.hydrate();
+    events.length = 0;
+
+    await manager.setSignal('speed');
+
+    assert.equal(manager.signalKey, 'speed');
+    const rangeIndex = events.findIndex((e) => e[0] === 'setRange');
+    const lastUpdate = events.reduce((idx, e, i) => (e[0] === 'update' ? i : idx), -1);
+    assert.ok(rangeIndex > lastUpdate, `setRange must trail the updates, got ${JSON.stringify(events)}`);
+  });
+
   it('drops the oldest slices when the stack limit shrinks', () => {
     const { manager, terrain } = makeManager();
 

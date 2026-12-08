@@ -134,3 +134,32 @@ def test_the_d3_view_geometry_suite_passes():
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "# fail 0" in result.stdout
+
+
+def test_d3_mode_moves_the_hud_out_of_the_way_of_the_plot():
+    """Regression guard for the toolbar layout: in d3 mode the floating panel
+    must become a top toolbar, never an overlay sitting on top of the ridges."""
+    html = (STATIC / "index.html").read_text()
+
+    # the layout is switched by a body attribute, so three.js keeps its panel
+    assert "data-render" in html
+
+    # in d3 mode the HUD is a full-width top toolbar, not a fixed overlay
+    assert 'body[data-render="d3"] #hud' in html
+    assert "position: static" in html
+    assert "flex-wrap: wrap" in html
+
+    # and the SVG fills the space below it instead of being fixed over it
+    assert 'body[data-render="d3"] #d3-scene' in html
+    assert "flex: 1 1 auto" in html
+
+
+def test_d3_mode_tags_the_body_before_first_paint():
+    """The body attribute is set inline (before the module runs) so the panel
+    never flashes over the plot, and it mirrors app.js's ?render= priority."""
+    html = (STATIC / "index.html").read_text()
+
+    assert "setAttribute('data-render'" in html
+    assert "new URLSearchParams(window.location.search)" in html
+    # ?render= wins over the persisted choice, then falls back to three
+    assert "'d3' || q === 'three'" in html or "q === 'd3'" in html

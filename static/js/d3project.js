@@ -18,6 +18,12 @@ export const OVERLAP = 0.5;
 // ridge shares one x resolution and the KDE cost is bounded per session.
 export const GRID_POINTS = 80;
 
+// The front-to-back depth cue: fill opacity is ramped from near-opaque on the
+// front (newest) ridge down to translucent on the back row, so the stack reads
+// front to back without inventing new colors.
+export const FRONT_OPACITY = 0.95;
+export const BACK_OPACITY = 0.55;
+
 // -- kernel density estimate (the gallery's recipe) --------------------------
 
 export function kernelEpanechnikov(k) {
@@ -78,6 +84,121 @@ export function estimateDensity(values, grid, bandwidth) {
     finite
   );
   return density.map(([x, y]) => ({ x, y }));
+}
+
+// -- fitted x domain and nice ticks ------------------------------------------
+
+// A data-driven x domain instead of the full sensor range: the min and max
+// over every finite value in `valueLists` (one list per visible session),
+// padded by `padding` of the span, with a `minSpan` floor so a single live
+// sample does not collapse the axis. The result is clamped to the sensor
+// bounds (an outer limit only), and an empty input falls back to that range.
+export function fitDomain(valueLists, sensor, { padding = 0.04, minSpan = 0 } = {}) {
+  const sMin = Number.isFinite(sensor?.min) ? sensor.min : 0;
+  const sMax = Number.isFinite(sensor?.max) ? sensor.max : 1;
+  const sensorSpan = Math.max(0, sMax - sMin);
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const list of valueLists || []) {
+    if (!list) continue;
+    for (const value of list) {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        if (value < lo) lo = value;
+        if (value > hi) hi = value;
+      }
+    }
+  }
+  if (!(hi >= lo)) return { min: sMin, max: sMax };
+
+  // A single live sample must still open the axis: default to ~5% of the
+  // sensor span (overridable), centered on the lone value.
+  const floor = minSpan > 0 ? minSpan : sensorSpan * 0.05;
+  const span = hi - lo;
+  if (span === 0) {
+    lo -= floor / 2;
+    hi += floor / 2;
+  } else {
+    const pad = span * padding;
+    lo -= pad;
+    hi += pad;
+    if (hi - lo < floor) {
+      const mid = (lo + hi) / 2;
+      lo = mid - floor / 2;
+      hi = mid + floor / 2;
+    }
+  }
+
+  lo = Math.max(lo, sMin);
+  hi = Math.min(hi, sMax);
+  if (hi <= lo) return { min: sMin, max: sMax };
+  return { min: lo, max: hi };
+}
+
+// The smallest "nice" tick step (1, 2 or 5 times a power of ten) that still
+// yields roughly `target` ticks across a span.
+export function tickStep(span, target = 6) {
+  if (!(span > 0)) return 1;
+  const raw = span / target;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
+  const normalized = raw / magnitude;
+  const step = normalized < 1.5 ? 1 : normalized < 3 ? 2 : normalized < 7 ? 5 : 10;
+  return step * magnitude;
+}
+
+// The fitted domain expanded to rounded "nice" bounds that enclose it, plus the
+// matching tick values. min/max are multiples of the step and every tick sits
+// on those multiples, so the axis reads in clean 1/2/5 increments.
+export function niceDomain(min, max, count = 6) {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) {
+    return { min, max, step: 1, ticks: [min] };
+  }
+  const step = tickStep(max - min, count);
+  const lo = Math.floor(min / step) * step;
+  const hi = Math.ceil(max / step) * step;
+  const start = Math.round(lo / step);
+  const end = Math.round(hi / step);
+  const ticks = [];
+  for (let i = start; i <= end; i += 1) ticks.push(i * step);
+  return { min: lo, max: hi, step, ticks };
+}
+
+// -- shared vertical scale ---------------------------------------------------
+
+// The largest density anywhere across the visible ridges, so every ridge
+// shares one y-scale (the gallery look) and the tallest ridge fills -- but
+// never exceeds -- its row.
+export function sharedDensityPeak(pointLists) {
+  let peak = 0;
+  for (const points of pointLists || []) {
+    if (!points) continue;
+    for (const point of points) {
+      if (point && typeof point.y === 'number' && point.y > peak) peak = point.y;
+    }
+  }
+  return peak;
+}
+
+// Map one density value to a pixel height on the shared scale: the global peak
+// fills exactly `rowHeight`, and a value at or above the peak (a degenerate
+// "peak taller than the row") is clamped to the row so it can never overflow.
+export function normaliseHeight(y, peak, rowHeight) {
+  if (!(peak > 0) || !(rowHeight > 0)) return 0;
+  if (y >= peak) return rowHeight;
+  return (y / peak) * rowHeight;
+}
+
+// -- depth cue ---------------------------------------------------------------
+
+// The front-to-back fill opacity by row index: `index` 0 is the front (newest)
+// row. Interpolates FRONT_OPACITY -> BACK_OPACITY, and a single row stays fully
+// in front.
+export function ridgeOpacity(index, count) {
+  const n = Math.max(1, Math.floor(Number(count) || 0));
+  if (n <= 1) return FRONT_OPACITY;
+  const i = Math.max(0, Math.min(n - 1, Math.floor(Number(index) || 0)));
+  const t = i / (n - 1);
+  return FRONT_OPACITY + (BACK_OPACITY - FRONT_OPACITY) * t;
 }
 
 // -- row layout --------------------------------------------------------------

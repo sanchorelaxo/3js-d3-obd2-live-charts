@@ -10,21 +10,29 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  BACK_OPACITY,
+  FRONT_OPACITY,
   GRID_POINTS,
   OVERLAP,
   bandwidthFor,
   densityGrid,
   disambiguateLabels,
   estimateDensity,
+  fitDomain,
   formatHm,
   heightToColor,
   kernelEpanechnikov,
   meanColor,
   meanOf,
+  niceDomain,
+  normaliseHeight,
   ridgeLayout,
+  ridgeOpacity,
   sessionLabel,
+  sharedDensityPeak,
   sortNewestFirst,
   startedAtKey,
+  tickStep,
 } from '../static/js/d3project.js';
 
 function assertClose(actual, expected, epsilon = 1e-9) {
@@ -237,5 +245,118 @@ describe('sortNewestFirst and startedAtKey', () => {
     const a = { id: 'a', startedAt: t };
     const b = { id: 'b', startedAt: t };
     assert.deepEqual(sortNewestFirst([a, b]).map((s) => s.id), ['a', 'b']);
+  });
+});
+
+describe('fitDomain (fitted x domain instead of the sensor range)', () => {
+  it('pads the data span by ~4% instead of using the full sensor range', () => {
+    // Two samples spanning 500 -> 2000 over a 0..7000 sensor range: only the
+    // data window (plus padding) is used, not 0..7000, and the span is wide
+    // enough that the default minimum-span floor does not kick in.
+    const d = fitDomain([[500, 2000]], { min: 0, max: 7000 });
+    assertClose(d.min, 440); // 500 - 4% of 1500
+    assertClose(d.max, 2060); // 2000 + 4% of 1500
+  });
+
+  it('opens a minimum span around a single live sample so the axis does not collapse', () => {
+    // One sample at 3000: the default floor is 5% of the sensor span (350).
+    const d = fitDomain([[3000]], { min: 0, max: 7000 });
+    assertClose(d.max - d.min, 350);
+    assertClose((d.min + d.max) / 2, 3000);
+  });
+
+  it('clamps the fitted window to the sensor bounds', () => {
+    // A value far above the sensor roof must not drag the domain past it.
+    const d = fitDomain([[0, 9000]], { min: 0, max: 7000 });
+    assert.ok(d.max <= 7000, 'fitted max stays at or below the sensor roof');
+    assert.ok(d.min >= 0, 'fitted min stays at or above the sensor floor');
+  });
+
+  it('falls back to the sensor range when there is no data', () => {
+    assert.deepEqual(fitDomain([], { min: 0, max: 7000 }), { min: 0, max: 7000 });
+  });
+
+  it('ignores non-finite values when finding the span', () => {
+    const d = fitDomain([[500, null, 2000, NaN]], { min: 0, max: 7000 });
+    assertClose(d.min, 440);
+    assertClose(d.max, 2060);
+  });
+});
+
+describe('tickStep and niceDomain (nice 1/2/5 ticks)', () => {
+  it('snaps a span to a 1/2/5-by-power-of-ten step', () => {
+    assertClose(tickStep(1700, 6), 200); // ~283/tick -> 200
+    assertClose(tickStep(86.4, 6), 10); // ~14/tick -> 10
+  });
+
+  it('expands a fitted window to rounded bounds and returns nice ticks', () => {
+    const n = niceDomain(96, 204, 6);
+    // step 20, so the axis runs 80..220 in clean multiples of 20.
+    assertClose(n.step, 20);
+    assert.ok(n.min <= 96 && n.max >= 204, 'rounded bounds enclose the window');
+    for (const tick of n.ticks) {
+      assertClose(tick % n.step, 0, 1e-6);
+    }
+    assert.ok(n.ticks[0] === n.min && n.ticks[n.ticks.length - 1] === n.max);
+  });
+
+  it('keeps the fitted domain well below the sensor roof for the seed data', () => {
+    // The three seed sessions span ~0..2200 rpm: the fitted, nice domain must
+    // end far below the 7000 sensor roof instead of showing empty range.
+    const fitted = fitDomain([[0, 1200], [200, 2000], [100, 1800]], { min: 0, max: 7000 });
+    const n = niceDomain(fitted.min, fitted.max, 6);
+    assert.ok(n.max < 4000, `fitted top ${n.max} is far below 7000`);
+    assert.ok(n.ticks[n.ticks.length - 1] < 4000);
+  });
+});
+
+describe('sharedDensityPeak and normaliseHeight (vertical fit)', () => {
+  it('returns the single largest density across every ridge', () => {
+    const peak = sharedDensityPeak([
+      [{ x: 0, y: 0 }, { x: 1, y: 0.3 }],
+      [{ x: 0, y: 0 }, { x: 1, y: 0.75 }, { x: 2, y: 0.1 }],
+    ]);
+    assertClose(peak, 0.75);
+  });
+
+  it('maps the global peak to exactly one row height', () => {
+    const peak = 0.75;
+    const rowHeight = 120;
+    assertClose(normaliseHeight(peak, peak, rowHeight), rowHeight);
+  });
+
+  it('clamps a value taller than the row (peak over the row) to the row height', () => {
+    // y > peak would overfill the row; the shared scale clamps it so the
+    // tallest ridge never exceeds its row.
+    assertClose(normaliseHeight(1.5, 1.0, 120), 120);
+    assertClose(normaliseHeight(0.5, 1.0, 120), 60);
+  });
+
+  it('guards a zero peak and a zero row height', () => {
+    assertClose(normaliseHeight(5, 0, 120), 0);
+    assertClose(normaliseHeight(5, 1, 0), 0);
+  });
+});
+
+describe('ridgeOpacity (front-to-back depth cue)', () => {
+  it('ramps from front near-opaque down to back translucent', () => {
+    assertClose(FRONT_OPACITY, 0.95);
+    assertClose(BACK_OPACITY, 0.55);
+    assertClose(ridgeOpacity(0, 3), 0.95); // front (newest)
+    assertClose(ridgeOpacity(1, 3), 0.75); // middle
+    assertClose(ridgeOpacity(2, 3), 0.55); // back (oldest)
+  });
+
+  it('is non-increasing as the row moves back, and starts fully in front', () => {
+    const n = 5;
+    for (let i = 0; i < n - 1; i += 1) {
+      assert.ok(ridgeOpacity(i, n) >= ridgeOpacity(i + 1, n));
+    }
+    assertClose(ridgeOpacity(0, n), FRONT_OPACITY);
+    assertClose(ridgeOpacity(n - 1, n), BACK_OPACITY);
+  });
+
+  it('a single ridge stays fully in front', () => {
+    assertClose(ridgeOpacity(0, 1), FRONT_OPACITY);
   });
 });

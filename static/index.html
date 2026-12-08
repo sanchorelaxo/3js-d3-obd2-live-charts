@@ -74,6 +74,49 @@
       #status[data-tone="ok"] { color: #7fe0a8; border-color: #245c3d; }
       #status[data-tone="error"] { color: #ff8f8f; border-color: #5c2424; }
       #status[data-tone="rec"] { color: #ff9a9a; border-color: #7a2b2b; }
+
+      /* d3 mode: the floating HUD panel becomes a slim horizontal toolbar
+         across the top, and the SVG fills everything below it. Selected by a
+         body attribute set before first paint (so the panel never flashes over
+         the plot), so app.js's element ids and wiring are untouched and the
+         three.js view keeps its existing floating panel. */
+      body[data-render="d3"] { display: flex; flex-direction: column; }
+      body[data-render="d3"] #hud {
+        position: static;
+        top: auto;
+        left: auto;
+        width: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 16px;
+        padding: 6px 12px;
+        background: var(--panel);
+        border: none;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+        backdrop-filter: none;
+      }
+      body[data-render="d3"] #hud h1 { margin: 0; }
+      body[data-render="d3"] #hud .hint { margin: 0; color: var(--muted); }
+      body[data-render="d3"] #hud .controls {
+        display: contents; /* rows and the record button become toolbar items */
+      }
+      body[data-render="d3"] #hud .row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      body[data-render="d3"] #hud .row label { white-space: nowrap; }
+      body[data-render="d3"] #hud button { grid-column: auto; padding: 4px 10px; }
+      body[data-render="d3"] #hud #status { margin-top: 0; }
+      body[data-render="d3"] #hud input[type="number"] { width: 64px; }
+      body[data-render="d3"] #d3-scene {
+        position: relative;
+        inset: auto;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
     </style>
     <script type="importmap">
       {
@@ -85,6 +128,24 @@
     </script>
   </head>
   <body>
+    <script>
+      // Tag the body with the render mode before first paint so d3 mode never
+      // flashes the floating panel over the plot. Mirrors app.js readRenderMode:
+      // ?render= wins, else the persisted choice, else three. This only sets the
+      // layout attribute; app.js still drives the renderer itself.
+      (function () {
+        var body = document.body;
+        if (!body) return;
+        var mode = null;
+        try {
+          var q = new URLSearchParams(window.location.search).get('render');
+          if (q === 'd3' || q === 'three') mode = q;
+          else mode = window.localStorage.getItem('obd.render');
+        } catch (e) { /* storage unavailable */ }
+        if (mode !== 'd3' && mode !== 'three') mode = 'three';
+        body.setAttribute('data-render', mode);
+      })();
+    </script>
     <div id="hud">
       <h1>OBD terrain</h1>
       <p class="hint" id="hint">one slice per recording &middot; drag to orbit, scroll to zoom</p>

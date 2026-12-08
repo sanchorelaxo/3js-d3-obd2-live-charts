@@ -207,14 +207,22 @@ export class DataManager {
     if (!signal) return this.signalKey;
 
     this.signalKey = key;
-    this.terrain.setRange({ min: signal.min, max: signal.max });
 
+    // Load the new signal's samples first, then swap them into the terrain,
+    // and only then switch the range. The renderer refits the x domain the
+    // moment setRange lands, so it must already see the new signal's values —
+    // calling setRange before the swaps makes it fit the axis to the previous
+    // signal's numbers clamped against the new range (a single live sample then
+    // collapses or offsets the whole axis). hydrate() follows the same order.
     for (const [id, series] of this.series) {
       if (!series.values[key]) {
         series.values[key] = await this._load(id, key);
       }
+    }
+    for (const [id, series] of this.series) {
       this.terrain.update(id, series.values[key]);
     }
+    this.terrain.setRange({ min: signal.min, max: signal.max });
     this.terrain.invalidate();
     return key;
   }

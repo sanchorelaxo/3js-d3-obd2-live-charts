@@ -5,8 +5,9 @@ data: time runs along one axis, the selected signal (RPM, speed, engine load)
 is the terrain height, and every recording session is one slice stacked along
 Z, labeled with its start timestamp. One FastAPI process owns the OBD link,
 streams samples over `/ws`, persists recordings to Mongo, and serves a vanilla
-three.js frontend from `server/static/`. See `docs/specs/obd-dashboard.md` for
-the design and `docs/superpowers/plans/` for the implementation plan.
+three.js frontend from `static/` (a sibling of `server/`, mounted at `/`). See
+`docs/specs/obd-dashboard.md` for the design and
+`docs/superpowers/plans/` for the implementation plan.
 
 ## Requirements
 
@@ -18,7 +19,7 @@ the design and `docs/superpowers/plans/` for the implementation plan.
 
 ```bash
 uv sync                      # creates .venv and installs deps
-uv run pytest                # the test suite
+uv run pytest                # the test suite (needs the Mongo container)
 ```
 
 `vendor/spp.py` and `vendor/obd/` are byte-for-byte copies of the working
@@ -35,16 +36,66 @@ The dashboard uses its own container and database. Do not reuse
 
 ```bash
 podman run -d --name obd-dashboard-mongo -p 127.0.0.1:27018:27017 mongo:7
+# later runs: podman start obd-dashboard-mongo
 ```
 
-Database `obd_dashboard` on `mongodb://127.0.0.1:27018`.
+Database `obd_dashboard` on `mongodb://127.0.0.1:27018`. Override with
+`OBD_MONGO_URI` / `OBD_MONGO_DB` when you want a throwaway database.
 
 ## Run
 
+`server.app:app` is a factory, so uvicorn needs `--factory`:
+
 ```bash
-uv run uvicorn server.app:app --host 127.0.0.1 --port 9000
+# no car, synthetic samples (the whole dashboard is exercisable headlessly)
+env -u PYTHONPATH OBD_FEED=1 uv run uvicorn server.app:app --factory \
+  --host 127.0.0.1 --port 9000
 # open http://127.0.0.1:9000
 ```
+
+- `OBD_FEED=1` streams `scripts/feed.py`'s sine/step waveform instead of the
+  Bluetooth sampler.
+- `OBD_MAC=AA:BB:CC:DD:EE:FF` streams the real car (1 Hz by default,
+  `OBD_INTERVAL_S` to change it; a missing adapter is retried, not fatal).
+- neither set: the API and the recorded history are served, with a single
+  `disconnected` status frame saying there is no link.
+
+The lifespan starts and stops the stream; it also ends any open recording on
+shutdown. A dropped adapter does not end a recording: the next connection
+appends to the same session, because a drive can span many connections.
+
+### Feed script on its own
+
+To see the synthetic waveform without starting the server:
+
+```bash
+env -u PYTHONPATH uv run python -m scripts.feed --ticks 12
+```
+
+### Browser check
+
+After the server is up, open `http://127.0.0.1:9000`, press **record**, and
+wait a couple of ticks. The terrain draws one slice per recording, so with a
+fresh database it stays empty until recording starts. In the devtools console:
+
+```js
+dashboard.terrain.vertexCount   // > 0 once a recording has a few ticks
+```
+
+That is the end-to-end proof: served static files, live `/ws` frames and
+persistence, read from a real WebGL page.
+
+### End-to-end script
+
+With the server running (`OBD_FEED=1` for no car), this checks the API, the
+served page, the WebSocket frames and the persisted series, then exits 0:
+
+```bash
+env -u PYTHONPATH uv run python scripts/e2e.py
+```
+
+It deletes the recording it created (unless one was already open, which it
+leaves alone).
 
 ## Note on this shell
 

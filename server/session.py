@@ -8,6 +8,7 @@ quietly.
 """
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from server.schema import SAMPLES, SESSIONS
@@ -100,10 +101,13 @@ class SessionManager:
 async def run(manager, sampler, ws_broadcast, interval_s=1.0):
     """Stream samples: broadcast every tick, persist only while recording.
 
-    Ends when the sampler stops (the link is gone), and closes any open
-    recording first. A Mongo failure is reported as a `status` frame and the
-    stream keeps going: losing history is bad, losing the live dashboard is
-    worse.
+    Ends when the sampler stops (the link is gone). A recording is NOT closed
+    here: a drive can be hours long and the adapter can drop mid-drive, so the
+    session stays open and the next connection appends to it; only the app's
+    shutdown ends it.
+
+    A Mongo failure is reported as a `status` frame and the stream keeps
+    going: losing history is bad, losing the live dashboard is worse.
     """
     stream = sampler.iter_samples(interval_s=interval_s)
     sentinel = object()
@@ -138,9 +142,18 @@ async def run(manager, sampler, ws_broadcast, interval_s=1.0):
                 }
             )
     finally:
-        close = getattr(stream, "close", None)
-        if close is not None:
-            close()
-        if manager.active() is not None:
-            manager.stop_session()
+        # Stop the sampler first. A cancelled call leaves a worker thread
+        # inside `next()`, and closing the generator from here would raise
+        # "generator already executing"; the sampler's own close() is what
+        # unblocks that read.
+        close_sampler = getattr(sampler, "close", None)
+        if close_sampler is not None:
+            with suppress(Exception):
+                close_sampler()
+        try:
+            close_stream = getattr(stream, "close", None)
+            if close_stream is not None:
+                close_stream()
+        except ValueError:  # a worker thread is mid-yield; sampler.close() ended it
+            pass
         await ws_broadcast({"type": "status", "state": "disconnected"})

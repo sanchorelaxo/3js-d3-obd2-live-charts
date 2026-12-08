@@ -6,6 +6,7 @@ is written and what the browser is told, not about OBD or sockets.
 """
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -261,7 +262,8 @@ def test_run_reports_no_session_when_the_stream_is_just_live(db, clock):
     assert db[SAMPLES].count_documents({}) == 0
 
 
-def test_run_auto_stops_the_recording_when_the_link_dies(db, clock):
+def test_the_recording_stays_open_when_the_link_dies(db, clock):
+    """A drive can be hours long: a dropped adapter must not end the session."""
     manager = SessionManager(db, clock=clock)
     session_id = manager.start_session()
     ws = Recorder()
@@ -269,9 +271,22 @@ def test_run_auto_stops_the_recording_when_the_link_dies(db, clock):
     asyncio.run(run(manager, FakeSampler([sample(), sample()]), ws, interval_s=0.0))
 
     doc = db[SESSIONS].find_one({"_id": session_id})
-    assert doc["ended_at"] is not None
-    assert manager.active() is None
+    assert doc["ended_at"] is None
+    assert manager.active() == session_id
     assert ws.frames[-1] == {"type": "status", "state": "disconnected"}
+
+
+def test_a_reconnection_after_a_drop_appends_to_the_same_recording(db, clock):
+    manager = SessionManager(db, clock=clock)
+    session_id = manager.start_session()
+    ws = Recorder()
+
+    asyncio.run(run(manager, FakeSampler([sample()]), ws, interval_s=0.0))
+    asyncio.run(run(manager, FakeSampler([sample()]), ws, interval_s=0.0))
+
+    assert db[SESSIONS].count_documents({}) == 1
+    assert db[SAMPLES].count_documents({"session_id": session_id}) == 2
+    assert manager.active() == session_id
 
 
 def test_run_keeps_streaming_when_mongo_refuses_a_write(db, clock):
@@ -334,3 +349,37 @@ def test_run_closes_the_generator_so_a_stop_is_immediate(db, clock):
     asyncio.run(scenario())
 
     assert closed == [True]
+
+
+def test_a_stream_cancelled_mid_read_ends_instead_of_spinning(db, clock):
+    """A cancelled read leaves a thread inside next(); closing the generator
+    from the loop then raises "generator already executing". That must end the
+    stream, not restart it forever."""
+    manager = SessionManager(db, clock=clock)
+    ws = Recorder()
+
+    class SlowSampler:
+        """Blocks in the worker thread long enough for the cancel to land there."""
+
+        def iter_samples(self, interval_s=0.0):
+            while True:
+                time.sleep(0.05)
+                yield sample()
+
+        def close(self):
+            pass
+
+    async def scenario():
+        task = asyncio.create_task(run(manager, SlowSampler(), ws, interval_s=0.05))
+        await asyncio.sleep(0.07)  # land inside the thread's sleep
+        task.cancel()
+        return await asyncio.wait_for(
+            asyncio.gather(task, return_exceptions=True), timeout=2.0
+        )
+
+    outcome = asyncio.run(scenario())
+
+    # the cancel wins; a ValueError from gen.close() would mask it and the
+    # caller would read "link dropped" instead of "we are shutting down"
+    assert isinstance(outcome[0], asyncio.CancelledError), outcome
+    assert ws.frames[-1] == {"type": "status", "state": "disconnected"}

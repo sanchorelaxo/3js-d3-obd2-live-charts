@@ -41,6 +41,20 @@ export function meanOf(values) {
   return count ? sum / count : null;
 }
 
+// Whether a session's slice holds anything worth drawing yet. A recording that
+// has just started, or one whose samples are all gaps, has no layer: the D3
+// view draws no ridge for it, and the three.js ribbon would otherwise lie flat
+// at zero across the whole band, which reads as a signal that never moves.
+// Both renderers ask this one question so a new layer appears on the same
+// sample in each of them.
+export function hasData(values) {
+  if (!Array.isArray(values)) return false;
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return true;
+  }
+  return false;
+}
+
 // -- shared vertical scale ---------------------------------------------------
 
 // Map one raw sample to its position in [0, 1] inside the fitted value domain,

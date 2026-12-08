@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { fitDomain } from './domain.js';
-import { meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst } from './d3project.js';
+import { hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
@@ -213,6 +213,10 @@ export class TerrainVisualizer {
 
   _applyHeights(id) {
     const slice = this.slices.get(id);
+    // No samples yet (a recording that just started, or a run of gaps) means no
+    // layer: the plane is hidden rather than drawn flat at zero, matching the D3
+    // view, and reappears on its own the moment the first sample lands.
+    slice.mesh.visible = hasData(slice.values);
     const geometry = slice.mesh.geometry;
     const position = geometry.attributes.position;
     const color = geometry.attributes.color;

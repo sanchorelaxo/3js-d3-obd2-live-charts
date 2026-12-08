@@ -17,6 +17,7 @@ import {
   bandLayout,
   disambiguateLabels,
   formatHm,
+  hasData,
   heightToColor,
   latestTs,
   maxFraction,
@@ -479,5 +480,28 @@ describe('offsetLabel (ticks of a rolling axis)', () => {
   it('uses minutes once the offsets get long', () => {
     assert.equal(offsetLabel(120000), '-2m');
     assert.equal(offsetLabel(600000), '-10m');
+  });
+});
+
+describe('hasData (is there anything to draw in this slice)', () => {
+  it('says no to a slice with no samples at all', () => {
+    assert.equal(hasData([]), false);
+  });
+
+  it('says no while every sample is a gap', () => {
+    assert.equal(hasData([null, undefined, NaN]), false);
+  });
+
+  it('says yes as soon as one real sample lands', () => {
+    assert.equal(hasData([1000]), true);
+    assert.equal(hasData([null, 1000]), true);
+  });
+
+  it('counts zero as a reading, not as a gap', () => {
+    assert.equal(hasData([0]), true);
+  });
+
+  it('treats a missing series as nothing to draw', () => {
+    assert.equal(hasData(undefined), false);
   });
 });

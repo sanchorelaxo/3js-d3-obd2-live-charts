@@ -134,6 +134,18 @@ def test_the_shared_color_ramp_lives_in_one_place_per_renderer():
     assert re.search(r"export function heightToColor", project)
 
 
+def test_a_slice_with_nothing_to_draw_is_not_drawn_as_a_layer():
+    terrain = read("js/terrain.js")
+    project = read("js/d3project.js")
+
+    # The rule both renderers share: a session with no real sample yet has no
+    # layer. d3 draws no ridge for it, so the three.js ribbon (a displaced plane
+    # that would otherwise sit flat at zero, looking like a dead signal) is
+    # hidden until its first sample lands.
+    assert re.search(r"export function hasData", project)
+    assert re.search(r"\.mesh\.visible\s*=\s*hasData\(", terrain)
+
+
 @pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])
 def test_the_server_serves_the_dashboard_files(db, path):
     app = create_app(db=db, static_dir=STATIC)

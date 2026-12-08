@@ -81,18 +81,23 @@ class FakeObdModule:
     def __init__(self, connection):
         self.connection = connection
         self.constructed = []
-        self.commands = {"RPM": "RPM", "SPEED": "SPEED", "ENGINE_LOAD": "ENGINE_LOAD"}
+        self.commands = {
+            name: name
+            for name in ("RPM", "SPEED", "ABSOLUTE_LOAD", "ENGINE_LOAD")
+        }
 
     def OBD(self, **kwargs):
         self.constructed.append(kwargs)
         return self.connection
 
 
-def make_sampler(values=None, supported=("RPM", "SPEED", "ENGINE_LOAD"), pty="/dev/pts/9"):
+ALL_SUPPORTED = ("RPM", "SPEED", "ABSOLUTE_LOAD", "ENGINE_LOAD")
+DEFAULT_VALUES = {"RPM": 900.0, "SPEED": 0.0, "ABSOLUTE_LOAD": 22.5, "ENGINE_LOAD": 20.0}
+
+
+def make_sampler(values=None, supported=ALL_SUPPORTED, pty="/dev/pts/9"):
     connection = FakeConnection(
-        values
-        if values is not None
-        else {"RPM": 900.0, "SPEED": 0.0, "ENGINE_LOAD": 20.0},
+        dict(DEFAULT_VALUES) if values is None else values,
         supported=supported,
     )
     spp = FakeSpp(pty=pty)
@@ -102,7 +107,7 @@ def make_sampler(values=None, supported=("RPM", "SPEED", "ENGINE_LOAD"), pty="/d
 
 
 def test_connect_bridges_rfcomm_to_a_pty_and_hands_it_to_python_obd():
-    sampler, connection, spp, obd_module = make_sampler()
+    sampler, _, spp, obd_module = make_sampler()
 
     sampler.connect(MAC)
 
@@ -135,24 +140,24 @@ def test_connect_twice_closes_the_previous_connection():
 
 
 def test_read_once_returns_plain_floats_for_every_signal():
-    sampler, connection, _, _ = make_sampler()
+    sampler, _, _, _ = make_sampler()
 
     sampler.connect(MAC)
     sample = sampler.read_once()
 
-    assert sample == {"rpm": 900.0, "speed": 0.0, "load": 20.0}
+    assert sample == {"rpm": 900.0, "speed": 0.0, "load": 22.5}
     assert all(isinstance(value, float) for value in sample.values())
 
 
 def test_read_once_maps_a_failed_query_to_none_and_keeps_the_other_signals():
     sampler, _, _, _ = make_sampler(
-        {"RPM": 900.0, "SPEED": TimeoutError("no response"), "ENGINE_LOAD": 20.0}
+        {"RPM": 900.0, "SPEED": TimeoutError("no response"), "ABSOLUTE_LOAD": 22.5}
     )
 
     sampler.connect(MAC)
     sample = sampler.read_once()
 
-    assert sample == {"rpm": 900.0, "speed": None, "load": 20.0}
+    assert sample == {"rpm": 900.0, "speed": None, "load": 22.5}
 
 
 def test_read_once_returns_none_for_a_signal_the_ecu_does_not_support():
@@ -162,7 +167,7 @@ def test_read_once_returns_none_for_a_signal_the_ecu_does_not_support():
     sample = sampler.read_once()
 
     assert sample == {"rpm": 900.0, "speed": None, "load": None}
-    assert [command for command in connection.queries] == ["RPM"]
+    assert connection.queries == ["RPM"]
 
 
 def test_iter_samples_yields_one_sample_per_interval_and_waits_between_them():
@@ -175,7 +180,7 @@ def test_iter_samples_yields_one_sample_per_interval_and_waits_between_them():
     samples = [next(stream) for _ in range(3)]
     stream.close()
 
-    assert samples == [{"rpm": 900.0, "speed": 0.0, "load": 20.0}] * 3
+    assert samples == [{"rpm": 900.0, "speed": 0.0, "load": 22.5}] * 3
     assert len(sleeps) == 2
     assert all(0.9 <= seconds <= 1.0 for seconds in sleeps)
 
@@ -224,5 +229,29 @@ def test_every_signal_command_exists_in_the_vendored_obd_package():
 
     from server.sampler import SIGNAL_COMMANDS
 
-    for name in SIGNAL_COMMANDS.values():
-        assert obd.commands[name] is not None, name
+    for names in SIGNAL_COMMANDS.values():
+        for name in names:
+            assert obd.commands[name] is not None, name
+
+
+def test_load_uses_absolute_load_when_the_ecu_publishes_it():
+    sampler, connection, _, _ = make_sampler()
+
+    sampler.connect(MAC)
+    sample = sampler.read_once()
+
+    assert sample["load"] == 22.5
+    assert "ENGINE_LOAD" not in connection.queries
+
+
+def test_load_falls_back_to_calculated_load_when_pid_43_is_absent():
+    sampler, connection, _, _ = make_sampler(
+        supported=("RPM", "SPEED", "ENGINE_LOAD"),
+        values={"RPM": 900.0, "SPEED": 0.0, "ENGINE_LOAD": 41.0},
+    )
+
+    sampler.connect(MAC)
+    sample = sampler.read_once()
+
+    assert sample["load"] == 41.0
+    assert "ABSOLUTE_LOAD" not in connection.queries

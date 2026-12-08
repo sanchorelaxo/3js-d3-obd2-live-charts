@@ -11,11 +11,13 @@ exceptions, so one flaky PID cannot take the dashboard down.
 
 import time
 
-# signal key (the contract the API and frontend share) -> vendored PID name
+# signal key (the contract the API and frontend share) -> vendored PID names,
+# most preferred first. `load` is absolute load per the spec (PID 43); PID 04
+# (calculated load) is the fallback for ECUs that do not publish PID 43.
 SIGNAL_COMMANDS = {
-    "rpm": "RPM",
-    "speed": "SPEED",
-    "load": "ENGINE_LOAD",
+    "rpm": ("RPM",),
+    "speed": ("SPEED",),
+    "load": ("ABSOLUTE_LOAD", "ENGINE_LOAD"),
 }
 
 CAR_CONNECTED = "Car Connected"
@@ -76,23 +78,38 @@ class Sampler:
         """Open the RFCOMM link, bridge it to a pty, hand the pty to python-OBD."""
         self.close()
         if self._spp is None or self._obd is None:
+            import obd as obd_module
+
             import vendor  # noqa: F401  (activates the vendored `obd` shim)
             import vendor.spp as spp_module
-            import obd as obd_module
 
             self._spp = self._spp or spp_module
             self._obd = self._obd or obd_module
 
         pty_path = self._spp.open_spp(mac, channel)
-        self._commands = {
-            signal: self._obd.commands[name] for signal, name in SIGNAL_COMMANDS.items()
-        }
         self._connection = self._obd.OBD(
             portstr=pty_path,
             baudrate=self._baudrate,
             fast=self._fast,
             timeout=self._timeout,
         )
+        # Resolve each signal to one supported PID here, not on every tick:
+        # support never changes mid-link, and a per-tick probe would double
+        # the time every sample takes.
+        self._commands = {
+            signal: self._supported_command(names)
+            for signal, names in SIGNAL_COMMANDS.items()
+        }
+
+    def _supported_command(self, names):
+        for name in names:
+            command = self._obd.commands[name]
+            try:
+                if self._connection.supports(command):
+                    return command
+            except Exception:  # noqa: BLE001 -- a broken link resolves to nothing
+                return None
+        return None
 
     def close(self):
         connection, self._connection = self._connection, None
@@ -109,10 +126,10 @@ class Sampler:
 
         sample = {}
         for signal, command in self._commands.items():
+            if command is None:
+                sample[signal] = None
+                continue
             try:
-                if not self._connection.supports(command):
-                    sample[signal] = None
-                    continue
                 sample[signal] = _magnitude(self._connection.query(command))
             except Exception:  # noqa: BLE001 -- a dead PID must not kill the loop
                 sample[signal] = None

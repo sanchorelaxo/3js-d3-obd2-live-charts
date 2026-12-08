@@ -30,7 +30,9 @@ import {
   sessionLabel,
   sortNewestFirst,
   startedAtKey,
+  timeFraction,
   trimToWindow,
+  valueAtTime,
   windowStart,
   xPosition,
 } from '../static/js/d3project.js';
@@ -503,5 +505,64 @@ describe('hasData (is there anything to draw in this slice)', () => {
 
   it('treats a missing series as nothing to draw', () => {
     assert.equal(hasData(undefined), false);
+  });
+});
+
+// The band-relative axis math the three.js ribbon shares with the d3 view: on a
+// time axis a column stands for a moment on the band, so its x is where that
+// moment falls -- and a column with no sample at that moment must be pinned to
+// the edge of the data, not left hanging outside the band.
+describe('timeFraction (where a moment sits in the band)', () => {
+  const axis = { start: 1000, end: 4000 };
+
+  it('maps the axis ends to the band edges', () => {
+    assert.equal(timeFraction(1000, axis), 0);
+    assert.equal(timeFraction(2500, axis), 0.5);
+    assert.equal(timeFraction(4000, axis), 1);
+  });
+
+  it('pins a moment before the axis to the left edge', () => {
+    assert.equal(timeFraction(0, axis), 0);
+  });
+
+  it('pins a moment after the axis to the right edge', () => {
+    assert.equal(timeFraction(90000, axis), 1);
+  });
+
+  it('has no place without an axis, and none on a zero-width one', () => {
+    assert.equal(timeFraction(500, null), 0);
+    assert.equal(timeFraction(500, { start: 2000, end: 2000 }), 0);
+  });
+});
+
+describe('valueAtTime (the sample a moment sits at)', () => {
+  const times = [1000, 2000, 3000];
+  const values = [10, 20, 30];
+
+  it('reads the exact sample at a sample time', () => {
+    assert.equal(valueAtTime(values, times, 1000), 10);
+    assert.equal(valueAtTime(values, times, 2000), 20);
+    assert.equal(valueAtTime(values, times, 3000), 30);
+  });
+
+  it('interpolates between the two samples a moment falls between', () => {
+    assert.equal(valueAtTime(values, times, 1500), 15);
+    assert.equal(valueAtTime(values, times, 2750), 27.5);
+  });
+
+  it('holds the first and last sample beyond the ends', () => {
+    assert.equal(valueAtTime(values, times, 0), 10);
+    assert.equal(valueAtTime(values, times, 60000), 30);
+  });
+
+  it('bridges a gap by interpolating across it', () => {
+    assert.equal(valueAtTime([10, null, 30], times, 2000), 20);
+    assert.equal(valueAtTime([null, 20, 30], times, 1000), 20);
+  });
+
+  it('has nothing to read from an empty or all-gap series', () => {
+    assert.equal(valueAtTime([], [], 1000), null);
+    assert.equal(valueAtTime([null, null], [1000, 2000], 1000), null);
+    assert.equal(valueAtTime([10], [null], 1000), null);
   });
 });

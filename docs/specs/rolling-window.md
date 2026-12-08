@@ -107,13 +107,31 @@ the left edge is "now minus 60s", for every session.
 
 - d3: `D3Visualizer._refresh()` (and its empty/axis paths) uses the windowed
   series. No new scale is needed; the x-axis already spans the plotted data.
-- three.js: `TerrainVisualizer` keeps its fixed `SEGMENTS`; it samples the
-  windowed `values` by index in `[0, windowedLength)`, exactly as it does
-  today, so geometry does not change shape, only the slice it renders.
+- three.js: `TerrainVisualizer` keeps its fixed `SEGMENTS`, but it places each
+  column **by timestamp** on the same window axis the d3 view uses, rather than
+  spreading the columns evenly across the whole width. A session that holds less
+  than a full window of samples therefore occupies only its own fraction of the
+  band, with its right edge at its newest sample, which is what makes the two
+  renderers agree (finding: at first the ribbon covered the full width while the
+  d3 line covered a fraction). `setWindow(seconds)` gives the renderer the axis
+  (`null` in all-time mode, where the whole session is the axis) and
+  `timeFraction(at, axis)` / `valueAtTime(values, times, at)` in `d3project.js`
+  do the placement and the resampling, so `node --test` covers both.
 
 The "scroll left" appearance falls out of re-rendering as new samples arrive:
 the window advances, the oldest sample leaves the left edge, the newest enters
 the right.
+
+### 3a. One place that trims
+
+`DataManager._publish()` hands every series to both renderers and then re-applies
+the max-slices limit, because a renderer rebuilds a slice it is handed. Without
+the trim after it, the next control change (mode, window or signal) would undo
+the max-slices control and bring dropped sessions back. The republish also
+carries each session's `startedAt`, so a redrawn slice is labelled and sorted by
+its real start instead of falling back to `live`, and the start a session is
+listed with is remembered when it arrives (the samples for a session load before
+the session list does).
 
 ### 4. How "now" advances
 

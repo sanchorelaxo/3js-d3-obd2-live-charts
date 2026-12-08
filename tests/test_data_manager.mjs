@@ -18,6 +18,7 @@ import {
   findSignal,
   websocketUrl,
 } from '../static/js/data.js';
+import { sortNewestFirst } from '../static/js/d3project.js';
 
 const SIGNALS = [
   { key: 'rpm', unit: 'RPM', min: 0, max: 7000 },
@@ -41,6 +42,10 @@ const SERIES = {
 };
 
 function fakeTerrain() {
+  // The real surfaces keep their own slice map and lay it out newest-first
+  // (terrain.js _layout). The fake tracks which ids it is holding and their
+  // start times so `order()` can answer the same question the renderers answer.
+  const starts = new Map();
   return {
     built: [],
     updates: [],
@@ -48,21 +53,48 @@ function fakeTerrain() {
     trims: [],
     ranges: [],
     invalidations: 0,
+    // The ids this renderer is drawing, however it holds them. A test reads
+    // order() to see what a republish actually put on screen.
+    held: [],
+    order() {
+      return sortNewestFirst(
+        this.held.map((id) => ({ id, startedAt: starts.get(id) ?? null }))
+      ).map((slice) => slice.id);
+    },
     build(options) {
       this.built.push(options);
+      // A build always makes a fresh slice, so whatever start it is handed is
+      // what the renderer now has -- there is no earlier copy to keep.
+      starts.set(options.id, options.startedAt ?? null);
+      if (!this.held.includes(options.id)) this.held.unshift(options.id);
       return options;
     },
-    // The real surface is update(id, values, times): the renderer needs the
-    // time axis that belongs to these values, not just the values.
-    update(id, values, times = []) {
-      this.updates.push({ id, values: [...values], times: [...times] });
+    // The real surface is update(id, values, times, startedAt): the renderer
+    // needs the time axis that belongs to these values, not just the values, and
+    // it needs to be told the session start again, because a slice it is not
+    // holding gets rebuilt from scratch (terrain.js update -> build) and a
+    // rebuild without a start time leaves the slice anonymous: no label, and
+    // nothing for the newest-first layout to sort by. Whatever this call says is
+    // what the renderer now believes, exactly as the real build does.
+    update(id, values, times = [], startedAt = null) {
+      this.updates.push({ id, values: [...values], times: [...times], startedAt });
+      starts.set(id, startedAt ?? null);
+      if (!this.held.includes(id)) this.held.unshift(id);
     },
     remove(id) {
       this.removed.push(id);
+      this.held = this.held.filter((held) => held !== id);
     },
     trim(max) {
       this.trims.push(max);
-      return 0;
+      let dropped = 0;
+      // Drop the oldest, exactly as terrain.js trim() does: the newest stays.
+      for (const id of [...this.order()].reverse()) {
+        if (max <= 0 || this.held.length <= max) break;
+        this.remove(id);
+        dropped += 1;
+      }
+      return dropped;
     },
     setRange(range) {
       this.ranges.push(range);
@@ -227,6 +259,7 @@ describe('DataManager live frames', () => {
       id: 'live',
       values: [900, 1100, 1300],
       times: [null, null, null],
+      startedAt: null,
     });
     assert.equal(terrain.invalidations, drawn + 1, 'one redraw request for the whole batch');
   });
@@ -363,6 +396,76 @@ describe('DataManager signal and stack controls', () => {
 
     assert.equal(manager.maxStack, DEFAULT_MAX_STACK);
     assert.deepEqual(terrain.trims, [DEFAULT_MAX_STACK]);
+  });
+});
+
+describe('DataManager stack limit', () => {
+  // The renderers rebuild any slice they are handed, so a republish is not a
+  // licence to grow: whatever prompted it -- a new mode, a new window, another
+  // signal -- the stack limit has to hold once it is done. Without that, moving
+  // the window quietly undoes "max slices" the user set a moment ago.
+  const drawn = (terrain) => terrain.order();
+
+  it('holds the stack limit when the window changes', async () => {
+    const { manager, terrain } = makeManager();
+    await manager.hydrate();
+    manager.setMaxStack(1);
+    assert.deepEqual(drawn(terrain), ['new']);
+
+    manager.setWindow(30);
+
+    assert.deepEqual(drawn(terrain), ['new'], 'a window change must not bring a slice back');
+  });
+
+  it('holds the stack limit when the mode changes', async () => {
+    const { manager, terrain } = makeManager();
+    await manager.hydrate();
+    manager.setMaxStack(1);
+
+    manager.setMode('rolling');
+    assert.deepEqual(drawn(terrain), ['new']);
+
+    manager.setMode('all-time');
+    assert.deepEqual(drawn(terrain), ['new'], 'leaving the window must not bring a slice back');
+  });
+
+  it('holds the stack limit when the signal changes', async () => {
+    const { manager, terrain } = makeManager();
+    await manager.hydrate();
+    manager.setMaxStack(1);
+
+    await manager.setSignal('speed');
+
+    assert.deepEqual(drawn(terrain), ['new'], 'another signal must not bring a slice back');
+  });
+
+  it('brings a dropped slice back when the limit is raised again', async () => {
+    const { manager, terrain } = makeManager();
+    await manager.hydrate();
+    manager.setMaxStack(1);
+    assert.deepEqual(drawn(terrain), ['new']);
+
+    manager.setMaxStack(3);
+
+    // The data layer still holds both sessions, so raising the limit draws them
+    // again instead of needing a reload to get them back.
+    assert.deepEqual(drawn(terrain), ['new', 'old']);
+  });
+
+  it('tells the renderer each session start again when it republishes', async () => {
+    // A slice that was trimmed away is rebuilt from nothing when it is handed
+    // over again, so the republish has to carry the session start with it.
+    // Without it the slice comes back anonymous: labelled live, and with nothing
+    // for the newest-first layout to sort by.
+    const { manager, terrain } = makeManager();
+    await manager.hydrate();
+    terrain.updates.length = 0;
+
+    manager.setWindow(30);
+
+    const starts = new Map(terrain.updates.map((entry) => [entry.id, entry.startedAt]));
+    assert.equal(starts.get('new'), '2026-12-07T12:00:00+00:00');
+    assert.equal(starts.get('old'), '2026-12-06T12:00:00+00:00');
   });
 });
 
@@ -590,6 +693,29 @@ describe('DataManager rolling window', () => {
 
     assert.equal(storage.getItem('obd.mode'), 'rolling');
     assert.equal(storage.getItem('obd.windowSeconds'), '300');
+  });
+
+  it('still republishes the view when the preference cannot be stored', async () => {
+    // Storage is a convenience, not the source of truth. A private window or a
+    // full quota makes setItem throw, and that must not be able to leave a
+    // control saying one thing while the view shows another: apply the change
+    // first, then try to remember it, and swallow a failed write.
+    const storage = memoryStorage();
+    storage.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    const { manager, terrain } = makeManager({ options: { storage } });
+    await manager.hydrate();
+    terrain.updates.length = 0;
+    terrain.invalidations = 0;
+
+    assert.equal(manager.setMode('rolling'), 'rolling');
+    assert.equal(manager.setWindow(120), 120);
+
+    assert.equal(manager.mode, 'rolling');
+    assert.equal(manager.windowSeconds, 120);
+    assert.ok(terrain.updates.length >= 2, 'both changes reached the renderer');
+    assert.ok(terrain.invalidations >= 2, 'both changes asked for a redraw');
   });
 
   it('refuses a mode it does not know and keeps the current one', () => {

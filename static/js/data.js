@@ -259,7 +259,12 @@ export class DataManager {
     const ids = [...this._dirty];
     this._dirty.clear();
     for (const id of ids) {
-      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
+      this.terrain.update(
+        id,
+        this.valuesFor(id),
+        this.timesFor(id),
+        this.series.get(id)?.startedAt ?? null
+      );
     }
     this.terrain.invalidate();
     return ids.length;
@@ -284,9 +289,7 @@ export class DataManager {
         series.values[key] = await this._load(id, key);
       }
     }
-    for (const id of this.series.keys()) {
-      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
-    }
+    this._publish();
     this.terrain.setRange({ min: signal.min, max: signal.max });
     this.terrain.invalidate();
     return key;
@@ -295,12 +298,14 @@ export class DataManager {
   // Switch between the whole history and the rolling window. The renderers are
   // republished from the trimmed series rather than re-reading anything: the
   // data they already hold is enough, and a republish keeps both of them
-  // starting from the same samples as the data layer.
+  // starting from the same samples as the data layer. The change is applied
+  // before it is persisted, so a storage write that fails cannot leave the
+  // control and the view disagreeing about what is showing.
   setMode(mode) {
     if (!MODES.includes(mode)) return this.mode;
     this.mode = mode;
-    this.storage?.setItem(MODE_STORAGE_KEY, mode);
     this._applyWindow();
+    this._persist(MODE_STORAGE_KEY, mode);
     return this.mode;
   }
 
@@ -308,22 +313,43 @@ export class DataManager {
   // instead of trimming the series away.
   setWindow(seconds) {
     this.windowSeconds = clampWindow(seconds, DEFAULT_WINDOW_SECONDS);
-    this.storage?.setItem(WINDOW_STORAGE_KEY, String(this.windowSeconds));
     this._applyWindow();
+    this._persist(WINDOW_STORAGE_KEY, String(this.windowSeconds));
     return this.windowSeconds;
   }
 
-  _applyWindow() {
-    for (const id of this.series.keys()) {
-      this.terrain.update(id, this.valuesFor(id), this.timesFor(id));
+  // Remember a preference, best effort. Storage is a convenience and not the
+  // source of truth: a private window, a disabled store or a full quota makes
+  // setItem throw, and the page has to keep working for this session anyway.
+  _persist(key, value) {
+    try {
+      this.storage?.setItem(key, value);
+    } catch (error) {
+      // Nothing to do: the choice holds for this session and is forgotten after.
     }
+  }
+
+  // Hand the renderer everything the data layer holds and then re-apply the
+  // stack limit, because the renderer rebuilds a slice it is handed: without the
+  // trim after it, any republish (a new mode, a new window, another signal)
+  // would quietly undo the max-slices control and bring dropped sessions back.
+  // It also means raising the limit draws the dropped sessions again from the
+  // data the layer still holds, instead of needing a reload.
+  _publish() {
+    for (const [id, series] of this.series) {
+      this.terrain.update(id, this.valuesFor(id), this.timesFor(id), series.startedAt ?? null);
+    }
+    this.terrain.trim(this.maxStack);
     this.terrain.invalidate();
+  }
+
+  _applyWindow() {
+    this._publish();
   }
 
   setMaxStack(raw) {
     this.maxStack = clampMaxStack(raw);
-    this.terrain.trim(this.maxStack);
-    this.terrain.invalidate();
+    this._publish();
     return this.maxStack;
   }
 
@@ -365,8 +391,15 @@ export class DataManager {
   // -- internals ---------------------------------------------------------
 
   _remember(id, startedAt = null) {
-    if (!this.series.has(id)) {
+    const known = this.series.get(id);
+    if (!known) {
       this.series.set(id, { startedAt: startedAt ?? null, ts: {}, values: {} });
+    } else if (startedAt && !known.startedAt) {
+      // The start arrives late on this path -- loading a session's samples
+      // creates the entry before the session list is read -- so remember it when
+      // it turns up. Without it a rebuilt slice has no start to be labelled or
+      // sorted by.
+      known.startedAt = startedAt;
     }
     return this.series.get(id);
   }

@@ -213,6 +213,54 @@ export function xPosition(index, count, times, axis) {
   return span > 0 ? (at - axis.start) / span : 1;
 }
 
+// The inverse of xPosition: the fraction of the band width where a moment sits.
+// A moment outside the axis is pinned to the nearer edge rather than dropped --
+// a mesh column has to be somewhere, and pinning it is what makes a session
+// younger than the window cover only its own part of the band. No axis, or a
+// zero-width one, means the moment has no place on this band: 0.
+export function timeFraction(at, axis) {
+  if (!axis || !Number.isFinite(at)) return 0;
+  const span = axis.end - axis.start;
+  if (!(span > 0)) return 0;
+  return Math.min(1, Math.max(0, (at - axis.start) / span));
+}
+
+// The sample a moment sits at -- what a ribbon column reads when the column
+// stands for a time on the band instead of for a sample index. Linear between
+// the two real samples the moment falls between, and the nearest real sample
+// beyond either end. A gap is not a reading: it is skipped, so the column reads
+// across it rather than dropping to the floor, which is what a mesh can show and
+// what d3's broken line cannot. Null when there is no real sample at all (an
+// empty series, or one that is only gaps).
+export function valueAtTime(values, times, at) {
+  const list = values || [];
+  const stamps = times || [];
+  if (!Number.isFinite(at)) return null;
+
+  let before = -1;
+  let after = -1;
+  const count = Math.min(list.length, stamps.length);
+  for (let i = 0; i < count; i += 1) {
+    const value = list[i];
+    const t = stamps[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    if (typeof t !== 'number' || !Number.isFinite(t)) continue;
+    if (t <= at) {
+      if (before < 0 || t >= stamps[before]) before = i;
+    } else if (after < 0 || t <= stamps[after]) {
+      after = i;
+    }
+  }
+
+  if (before < 0 && after < 0) return null;
+  if (before < 0) return list[after];
+  if (after < 0) return list[before];
+  const span = stamps[after] - stamps[before];
+  if (!(span > 0)) return list[after];
+  const ratio = (at - stamps[before]) / span;
+  return list[before] + ratio * (list[after] - list[before]);
+}
+
 // The label under a rolling tick: how far back it sits from the newest sample.
 // Short offsets read in seconds, long ones in whole minutes.
 export function offsetLabel(msBefore) {

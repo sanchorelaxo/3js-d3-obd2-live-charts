@@ -125,8 +125,8 @@ function syncModeChrome() {
   document.body.setAttribute('data-mode', manager.mode);
 }
 
-// Only the D3 view maps samples onto a time axis; three.js draws whatever the
-// data layer already trimmed. The capability check keeps one call path.
+// Both renderers place samples on the same time axis in rolling mode, so the
+// same call drives both. The capability check keeps one call path.
 function applyWindowToRenderer() {
   if (typeof terrain.setWindow !== 'function') return;
   terrain.setWindow(manager.mode === 'rolling' ? manager.windowSeconds : null);

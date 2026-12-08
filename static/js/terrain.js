@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { fitDomain } from './domain.js';
-import { hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst } from './d3project.js';
+import { axisFor, hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst, timeFraction, valueAtTime } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
@@ -67,8 +67,12 @@ export class TerrainVisualizer {
     this.columns = options.columns ?? SEGMENTS;
     this.range = options.range ?? { min: 0, max: 1 };
     this.maxHeight = options.maxHeight ?? 14;
-    this.slices = new Map(); // id -> { mesh, label, values, slot }
+    this.slices = new Map(); // id -> { mesh, label, values, times, slot }
     this.order = []; // ids, newest first
+    // The rolling window in seconds, or null for the whole history. Same
+    // contract as the d3 view's setWindow, so the two renderers are told the
+    // same thing and place a sample at the same point on the band.
+    this.windowSeconds = null;
     // The fitted value domain (domain.js fitDomain) shared with the d3 view;
     // height and per-vertex color map through this, not the sensor range.
     this._domain = { min: this.range.min, max: this.range.max };
@@ -101,8 +105,20 @@ export class TerrainVisualizer {
     }
   }
 
+  // The rolling window in seconds, or null for the whole history. Setting it
+  // re-maps every ribbon: on a time axis the columns are moments on the band,
+  // not sample indexes, so a recording younger than the window covers only the
+  // part of the band it has data for -- exactly what the d3 view draws.
+  setWindow(seconds) {
+    const next = Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+    if (next === this.windowSeconds) return this.windowSeconds;
+    this.windowSeconds = next;
+    this._refresh();
+    return this.windowSeconds;
+  }
+
   // newest first; index 0 gets the largest Z
-  build({ id, startedAt, values = [] }, { front = true } = {}) {
+  build({ id, startedAt, values = [], times = [] }, { front = true } = {}) {
     const geometry = new THREE.PlaneGeometry(
       this.width,
       this.bandDepth,
@@ -126,7 +142,7 @@ export class TerrainVisualizer {
     this.group.add(mesh);
     this.group.add(label);
 
-    const slice = { id, mesh, label, values: [...values], startedAt };
+    const slice = { id, mesh, label, values: [...values], times: [...times], startedAt };
     this.slices.set(id, slice);
 
     if (front) this.order.unshift(id);
@@ -137,19 +153,24 @@ export class TerrainVisualizer {
     return slice;
   }
 
-  update(id, values) {
+  update(id, values, times = [], startedAt = null) {
     const slice = this.slices.get(id);
-    if (!slice) return this.build({ id, values });
+    // A slice the stack limit dropped is rebuilt here from nothing, so it needs
+    // the session start again: without it the ribbon comes back labelled "live"
+    // and with nothing for the newest-first layout to sort by.
+    if (!slice) return this.build({ id, values, times, startedAt });
     slice.values = [...values];
+    slice.times = [...times];
     // A slice grew, so the fitted domain may have widened: refit and re-map.
     this._refresh();
     return slice;
   }
 
-  append(id, value) {
+  append(id, value, ts = null) {
     const slice = this.slices.get(id);
     if (!slice) return null;
     slice.values.push(value);
+    if (ts !== null) slice.times.push(ts);
     this._refresh();
     return slice;
   }
@@ -226,12 +247,45 @@ export class TerrainVisualizer {
     // itself is normalizeValue from d3project.js -- the same helper the D3 view
     // uses, so the two renderers cannot drift apart on the mapping.
     const columns = this.columns + 1;
+    const last = columns - 1;
+    // With a rolling window every column stands for a *moment* on the band's
+    // axis, not for a sample index: the ribbon is resampled across the session's
+    // own span of time and placed where those moments fall. So a recording
+    // younger than the window covers only the right-hand sliver of the band, the
+    // same span the d3 view's line spans, instead of being stretched across the
+    // whole width. Without a window the columns stay evenly spread sample
+    // indexes, exactly as before.
+    const axis = this.windowSeconds ? axisFor(slice.times, this.windowSeconds) : null;
+    const halfWidth = this.width / 2;
+    let firstAt = Infinity;
+    let lastAt = -Infinity;
+    for (const at of slice.times) {
+      if (typeof at !== 'number' || !Number.isFinite(at)) continue;
+      if (at < firstAt) firstAt = at;
+      if (at > lastAt) lastAt = at;
+    }
+    const spread = axis && lastAt > firstAt;
     const rgb = { r: 0, g: 0, b: 0 };
 
     for (let index = 0; index < position.count; index += 1) {
       const column = index % columns;
-      const raw = sampleValue(slice.values, column, columns);
+      const fraction = last > 0 ? column / last : 0;
+      let raw;
+      let where = fraction;
+      if (axis) {
+        // Spread the columns over the session's own [first, last] sample time,
+        // then place each where that moment sits on the band. A session with a
+        // single sample (or none with a usable timestamp) has no span to spread
+        // over, so its columns stack at its newest moment and the ribbon is the
+        // point the session actually is.
+        const at = spread ? firstAt + fraction * (lastAt - firstAt) : lastAt;
+        where = timeFraction(at, axis);
+        raw = valueAtTime(slice.values, slice.times, at);
+      } else {
+        raw = sampleValue(slice.values, column, columns);
+      }
       const t = normalizeValue(raw, this._domain);
+      position.setX(index, -halfWidth + where * this.width);
       position.setY(index, t * this.maxHeight);
       heightToColor(t, rgb);
       color.setXYZ(index, rgb.r, rgb.g, rgb.b);

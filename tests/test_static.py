@@ -146,6 +146,37 @@ def test_a_slice_with_nothing_to_draw_is_not_drawn_as_a_layer():
     assert re.search(r"\.mesh\.visible\s*=\s*hasData\(", terrain)
 
 
+def test_a_rolling_window_places_terrain_columns_by_time():
+    terrain = read("js/terrain.js")
+    project = read("js/d3project.js")
+
+    # In rolling mode both renderers have to agree on where a sample sits: d3
+    # puts every sample at its own ts on the band's axis, so the three.js ribbon
+    # reads each column's moment off that same axis instead of spreading its
+    # columns by array index. A recording younger than the window then covers
+    # only its own part of the band, in both views.
+    assert re.search(r"export function timeFraction", project)
+    assert re.search(r"export function valueAtTime", project)
+    assert re.search(r"axisFor\(", terrain)
+    assert re.search(r"setWindow\(", terrain)
+    assert re.search(r"valueAtTime\(", terrain)
+
+
+def test_a_republished_slice_is_told_its_session_start_again():
+    data = read("js/data.js")
+    terrain = read("js/terrain.js")
+
+    # A slice dropped by the stack limit is rebuilt from scratch when the data
+    # layer hands it over again, so the session start has to travel with the
+    # values: a rebuild without it comes back labelled "live" and with nothing
+    # for the newest-first layout to sort by. Both publish paths (the flush and
+    # the full republish) must carry it, and the renderer must pass it on to
+    # build() when it has to recreate the slice.
+    assert re.search(r"terrain\.update\(id, this\.valuesFor\(id\), this\.timesFor\(id\), ", data)
+    assert re.search(r"update\(id, values, times = \[\], startedAt", terrain)
+    assert re.search(r"build\(\{ id, values, times, startedAt \}", terrain)
+
+
 @pytest.mark.parametrize("path", ["/", "/js/terrain.js", "/js/dashboard.js"])
 def test_the_server_serves_the_dashboard_files(db, path):
     app = create_app(db=db, static_dir=STATIC)

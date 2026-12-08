@@ -9,6 +9,19 @@ three.js frontend from `static/` (a sibling of `server/`, mounted at `/`). See
 `docs/specs/obd-dashboard.md` for the design and
 `docs/superpowers/plans/` for the implementation plan.
 
+## Screenshots
+
+The same six recorded sessions, once per renderer (all-time mode, RPM):
+
+![three.js terrain: one ribbon per session, stacked in perspective, each labelled with its start time](docs/images/threejs-terrain.png)
+
+![d3 bands: one filled band per session, stacked newest at the bottom, with a shared percent axis](docs/images/d3-bands.png)
+
+`three` is the WebGL terrain and the default; `d3` draws the same sessions as
+flattened SVG bands. Both read the one `DataManager`, so the same recording
+appears in either mode, and each mode's switch is described under
+[Renderer](#renderer).
+
 ## Requirements
 
 - Python 3.12 (`uv` manages it; pinned in `.python-version`)

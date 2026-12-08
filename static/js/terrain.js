@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { fitDomain } from './domain.js';
-import { meanColor, meanOf, rgbString, sortNewestFirst } from './d3project.js';
+import { meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
@@ -218,16 +218,16 @@ export class TerrainVisualizer {
     const color = geometry.attributes.color;
     // Height and per-vertex color map through the *fitted* domain, not the
     // sensor range, so the tallest visible sample lands near MAX_HEIGHT (the
-    // relief comes back) and the color ramp spans the visible data.
-    const { min, max } = this._domain;
-    const span = max - min || 1;
+    // relief comes back) and the color ramp spans the visible data. The clamp
+    // itself is normalizeValue from d3project.js -- the same helper the D3 view
+    // uses, so the two renderers cannot drift apart on the mapping.
     const columns = this.columns + 1;
     const rgb = { r: 0, g: 0, b: 0 };
 
     for (let index = 0; index < position.count; index += 1) {
       const column = index % columns;
       const raw = sampleValue(slice.values, column, columns);
-      const t = Math.min(1, Math.max(0, (raw - min) / span));
+      const t = normalizeValue(raw, this._domain);
       position.setY(index, t * this.maxHeight);
       heightToColor(t, rgb);
       color.setXYZ(index, rgb.r, rgb.g, rgb.b);

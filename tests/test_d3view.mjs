@@ -24,6 +24,7 @@ import {
   meanColor,
   meanOf,
   normaliseHeight,
+  normalizeValue,
   ridgeLayout,
   ridgeOpacity,
   sessionLabel,
@@ -371,6 +372,29 @@ describe('sharedDensityPeak and normaliseHeight (vertical fit)', () => {
   it('guards a zero peak and a zero row height', () => {
     assertClose(normaliseHeight(5, 0, 120), 0);
     assertClose(normaliseHeight(5, 1, 0), 0);
+  });
+});
+
+describe('normalizeValue (the one clamp both renderers use)', () => {
+  it('maps the midpoint of a range to 0.5', () => {
+    assertClose(normalizeValue(3500, { min: 0, max: 7000 }), 0.5);
+    assertClose(normalizeValue(1.5, { min: 1, max: 2 }), 0.5);
+  });
+
+  it('clamps below the min to 0 and above the max to 1', () => {
+    assertClose(normalizeValue(-50, { min: 0, max: 100 }), 0);
+    assertClose(normalizeValue(150, { min: 0, max: 100 }), 1);
+  });
+
+  it('returns 0 for a non-finite sample', () => {
+    assertClose(normalizeValue(NaN, { min: 0, max: 100 }), 0);
+    assertClose(normalizeValue(null, { min: 0, max: 100 }), 0);
+    assertClose(normalizeValue(undefined, { min: 0, max: 100 }), 0);
+    assertClose(normalizeValue(Infinity, { min: 0, max: 100 }), 0);
+  });
+
+  it('returns 0 for a degenerate span instead of dividing by zero', () => {
+    assertClose(normalizeValue(5, { min: 5, max: 5 }), 0);
   });
 });
 

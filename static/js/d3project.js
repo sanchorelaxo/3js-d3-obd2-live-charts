@@ -93,6 +93,20 @@ export function estimateDensity(values, grid, bandwidth) {
 
 // -- shared vertical scale ---------------------------------------------------
 
+// Map one raw sample to its position in [0, 1] inside the fitted value domain,
+// clamped at both ends. This is the *single* normalization both renderers use
+// (terrain.js for vertex height, d3view.js for the band height), so a drive
+// produces the same normalized value -- and therefore the same color and the
+// same height -- in either view. A non-finite sample or a degenerate span
+// (min == max) has no meaningful position, so it returns 0 rather than NaN.
+export function normalizeValue(raw, { min, max } = {}) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return 0;
+  const span = max - min;
+  if (!(span > 0)) return 0;
+  return Math.min(1, Math.max(0, (raw - min) / span));
+}
+
 // The largest density anywhere across the visible ridges, so every ridge
 // shares one y-scale (the gallery look) and the tallest ridge fills -- but
 // never exceeds -- its row.

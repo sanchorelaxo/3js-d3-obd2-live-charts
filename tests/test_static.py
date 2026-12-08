@@ -162,6 +162,36 @@ def test_a_rolling_window_places_terrain_columns_by_time():
     assert re.search(r"valueAtTime\(", terrain)
 
 
+def test_the_window_field_offers_the_range_the_clamp_enforces():
+    data = read("js/data.js")
+    html = read("index.html")
+
+    low = re.search(r"MIN_WINDOW_SECONDS = (\d+)", data)
+    high = re.search(r"MAX_WINDOW_SECONDS = (\d+)", data)
+    field = re.search(r'<input id="window"[^>]*>', html)
+    assert low and high and field
+
+    # The clamp is the guard behind the window field, so it has to accept
+    # everything the control can produce and nothing it cannot. A typed 1 leaves
+    # a single sample -- one point is not a line, so the d3 band goes blank while
+    # three.js still draws a column -- and a typed 1e9 squeezes every sample into
+    # the last pixel of the axis.
+    assert f'min="{int(low.group(1))}"' in field.group(0)
+    assert f'max="{int(high.group(1))}"' in field.group(0)
+
+
+def test_a_rolling_axis_is_labelled_in_one_unit():
+    project = read("js/d3project.js")
+    view = read("js/d3view.js")
+
+    # A 600s window used to mix units on a single line ("-10m, -450s, -5m,
+    # -150s, now"). The view now picks one unit from the window length and every
+    # tick on that axis is labelled in it.
+    assert re.search(r"export function labelUnit", project)
+    assert re.search(r"offsetLabel\(", view)
+    assert re.search(r"labelUnit\(seconds\)", view)
+
+
 def test_a_republished_slice_is_told_its_session_start_again():
     data = read("js/data.js")
     terrain = read("js/terrain.js")

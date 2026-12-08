@@ -87,8 +87,13 @@ mode is `all-time`, `windowStart` is passed `null` and nothing is trimmed.
 Two new HUD controls inside `.controls`, so both renderers share them:
 
 - A `select#mode` with `all-time` (default) and `rolling`.
-- A `select#window` with durations in seconds, e.g. 30, 60, 120, 300, 600.
-  Visible/chosen in rolling mode; disabled (or hidden) in all-time.
+- An `input#window` (number, seconds, default 60, `min=5 max=86400 step=5`).
+  Visible/enabled in rolling mode; hidden in all-time. The range is not
+  decoration: `clampWindow` accepts only what the field can produce and falls
+  back to the default otherwise. A window under 5s can hold a single sample, and
+  one point is not a line, so the d3 band would go blank while three.js still
+  drew a column; a window over a day squeezes every sample into the right edge
+  of the axis. `tests/test_static.py` pins the two ranges together.
 
 State lives in a small module (or on `DataManager`) as
 `{ mode: 'all-time' | 'rolling', windowSeconds: number }`, persisted like the
@@ -132,6 +137,16 @@ carries each session's `startedAt`, so a redrawn slice is labelled and sorted by
 its real start instead of falling back to `live`, and the start a session is
 listed with is remembered when it arrives (the samples for a session load before
 the session list does).
+
+### 3b. Axis labels
+
+The rolling ticks are the window at 100, 75, 50, 25 and 0 percent, read as
+offsets from each session's own newest sample. One axis is labelled in one
+unit: `labelUnit(seconds)` picks minutes only when a quarter of the window is a
+whole number of minutes too, because otherwise the same line reads "-10m, -450s,
+-5m, -150s, now". Seconds divide evenly at every quarter, so they are the
+fallback, and a 240s or 480s window still reads in minutes. `offsetLabel`
+takes the unit as an argument; with none it keeps its old per-tick guess.
 
 ### 4. How "now" advances
 

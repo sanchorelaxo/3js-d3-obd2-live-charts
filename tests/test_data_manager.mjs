@@ -14,7 +14,10 @@ import {
   DEFAULT_MAX_STACK,
   DEFAULT_WINDOW_SECONDS,
   DataManager,
+  MAX_WINDOW_SECONDS,
+  MIN_WINDOW_SECONDS,
   clampMaxStack,
+  clampWindow,
   findSignal,
   websocketUrl,
 } from '../static/js/data.js';
@@ -577,12 +580,36 @@ describe('DataManager time axis', () => {
   });
 });
 
+describe('clampWindow (a window the control can actually offer)', () => {
+  it('keeps a window inside the range the control allows', () => {
+    assert.equal(clampWindow(MIN_WINDOW_SECONDS), MIN_WINDOW_SECONDS);
+    assert.equal(clampWindow(300), 300);
+    assert.equal(clampWindow(MAX_WINDOW_SECONDS), MAX_WINDOW_SECONDS);
+  });
+
+  it('falls back rather than trimming the series to nothing', () => {
+    // The window is a number input, so a typed 1 arrives unrounded. A window
+    // under the minimum leaves one sample, and one point is not a line: the d3
+    // band goes blank while three.js still draws a column.
+    for (const raw of [1, 0.5, -5, 0, 'soon', '', null, undefined, NaN, Infinity]) {
+      assert.equal(clampWindow(raw), DEFAULT_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
+    }
+  });
+
+  it('falls back rather than letting the axis collapse onto the right edge', () => {
+    for (const raw of [MAX_WINDOW_SECONDS + 1, 1e9, '99999999']) {
+      assert.equal(clampWindow(raw), DEFAULT_WINDOW_SECONDS, `clampWindow(${String(raw)})`);
+    }
+  });
+});
+
 describe('DataManager rolling window', () => {
-  // 12:00:00 -> 12:00:05 in one-second steps, so a 3s window keeps the tail.
+  // 12:00:00 -> 12:00:50 in ten-second steps, so a valid window (the control's
+  // smallest is 5s) can still trim the tail.
   const T0 = Date.parse('2026-12-06T12:00:00+00:00');
   const at = (seconds) => new Date(T0 + seconds * 1000).toISOString();
   const LONG = {
-    'old:rpm': [0, 1, 2, 3, 4, 5].map((s) => ({ ts: at(s), value: 1000 + s })),
+    'old:rpm': [0, 10, 20, 30, 40, 50].map((s) => ({ ts: at(s), value: 1000 + s })),
   };
 
   function memoryStorage(initial = {}) {
@@ -620,7 +647,7 @@ describe('DataManager rolling window', () => {
 
     await manager.hydrate();
 
-    assert.deepEqual(manager.valuesFor('old'), [1000, 1001, 1002, 1003, 1004, 1005]);
+    assert.deepEqual(manager.valuesFor('old'), [1000, 1010, 1020, 1030, 1040, 1050]);
     assert.equal(manager.timesFor('old').length, 6);
   });
 
@@ -629,30 +656,31 @@ describe('DataManager rolling window', () => {
     await manager.hydrate();
 
     manager.setMode('rolling');
-    manager.setWindow(3);
+    manager.setWindow(30);
 
-    // 1 Hz samples, so a 3s window ending on 12:00:05 starts at 12:00:02.
-    assert.deepEqual(manager.valuesFor('old'), [1002, 1003, 1004, 1005]);
-    assert.deepEqual(manager.timesFor('old'), [2, 3, 4, 5].map((s) => Date.parse(at(s))));
+    // Ten-second samples, so a 30s window ending on 12:00:50 starts at 12:00:20.
+    assert.deepEqual(manager.valuesFor('old'), [1020, 1030, 1040, 1050]);
+    assert.deepEqual(manager.timesFor('old'), [20, 30, 40, 50].map((s) => Date.parse(at(s))));
   });
 
   it('pins the window to each session own latest sample, not a shared clock', async () => {
-    // 'new' is a day after 'old'; both must end at their own last sample.
+    // 'new' is a day after 'old'; both must end at their own last sample. The
+    // samples are ten seconds apart, so a 5s window keeps only the newest one.
     const series = {
-      'new:rpm': [0, 1, 2].map((s) => ({
+      'new:rpm': [0, 10, 20].map((s) => ({
         ts: new Date(Date.parse('2026-12-07T12:00:00+00:00') + s * 1000).toISOString(),
         value: 800 + s,
       })),
-      'old:rpm': [0, 1, 2].map((s) => ({ ts: at(s), value: 1200 + s })),
+      'old:rpm': [0, 10, 20].map((s) => ({ ts: at(s), value: 1200 + s })),
     };
     const { manager } = makeManager({ api: fakeApi({ series }) });
     await manager.hydrate();
 
     manager.setMode('rolling');
-    manager.setWindow(0.5);
+    manager.setWindow(5);
 
-    assert.deepEqual(manager.valuesFor('new'), [802]);
-    assert.deepEqual(manager.valuesFor('old'), [1202]);
+    assert.deepEqual(manager.valuesFor('new'), [820]);
+    assert.deepEqual(manager.valuesFor('old'), [1220]);
   });
 
   it('keeps the sensor range untouched when only the window changes', async () => {
@@ -674,12 +702,12 @@ describe('DataManager rolling window', () => {
     manager.setMode('rolling');
     assert.equal(terrain.updates.length, 2, 'one update per slice, both sessions republished');
     const repainted = terrain.updates.find((update) => update.id === 'old');
-    assert.deepEqual(repainted.values, [1000, 1001, 1002, 1003, 1004, 1005], '6s of data fit in the 60s default');
+    assert.deepEqual(repainted.values, [1000, 1010, 1020, 1030, 1040, 1050], '50s of data fit in the 60s default');
 
-    manager.setWindow(3);
+    manager.setWindow(30);
     assert.equal(terrain.updates.length, 4);
     const narrowed = terrain.updates[terrain.updates.length - 1];
-    assert.deepEqual(narrowed.values, [1002, 1003, 1004, 1005]);
+    assert.deepEqual(narrowed.values, [1020, 1030, 1040, 1050]);
     assert.equal(terrain.invalidations, drawn + 2);
   });
 
@@ -733,6 +761,7 @@ describe('DataManager rolling window', () => {
     assert.equal(manager.setWindow('soon'), DEFAULT_WINDOW_SECONDS);
     assert.equal(manager.setWindow(-5), DEFAULT_WINDOW_SECONDS);
     assert.equal(manager.setWindow(0), DEFAULT_WINDOW_SECONDS);
+    assert.equal(manager.setWindow(1), DEFAULT_WINDOW_SECONDS);
     assert.equal(manager.setWindow('45'), 45);
   });
 
@@ -740,15 +769,15 @@ describe('DataManager rolling window', () => {
     const { manager, terrain, scheduled } = makeManager({ api: fakeApi({ series: LONG }) });
     await manager.hydrate();
     manager.setMode('rolling');
-    manager.setWindow(2);
+    manager.setWindow(5);
     manager.setRecording('old');
 
-    manager.handleFrame({ type: 'sample', session_id: 'old', ts: at(6), rpm: 1006 });
+    manager.handleFrame({ type: 'sample', session_id: 'old', ts: at(60), rpm: 1060 });
     scheduled.shift()();
 
     const last = terrain.updates[terrain.updates.length - 1];
-    assert.deepEqual(last.values, [1004, 1005, 1006]);
-    assert.deepEqual(last.times, [4, 5, 6].map((s) => Date.parse(at(s))));
+    assert.deepEqual(last.values, [1060]);
+    assert.deepEqual(last.times, [Date.parse(at(60))]);
   });
 
   it('gives the terrain the time axis on hydration and signal changes', async () => {

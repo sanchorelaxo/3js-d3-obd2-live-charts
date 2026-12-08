@@ -19,6 +19,7 @@ import {
   formatHm,
   hasData,
   heightToColor,
+  labelUnit,
   latestTs,
   maxFraction,
   meanColor,
@@ -482,6 +483,36 @@ describe('offsetLabel (ticks of a rolling axis)', () => {
   it('uses minutes once the offsets get long', () => {
     assert.equal(offsetLabel(120000), '-2m');
     assert.equal(offsetLabel(600000), '-10m');
+  });
+});
+
+describe('labelUnit (one unit for the whole rolling axis)', () => {
+  it('counts in minutes only when every tick lands on a whole minute', () => {
+    // The ticks are the window at 100/75/50/25/0 percent, so a unit is only
+    // usable if a quarter of the window is a whole number of the unit too.
+    assert.equal(labelUnit(240), 'm');
+    assert.equal(labelUnit(480), 'm');
+    assert.equal(labelUnit(60), 's');
+    assert.equal(labelUnit(120), 's');
+    assert.equal(labelUnit(300), 's');
+    assert.equal(labelUnit(600), 's');
+    assert.equal(labelUnit(0), 's');
+    assert.equal(labelUnit(undefined), 's');
+  });
+
+  it('labels every tick of one axis in that same unit', () => {
+    const ticks = (seconds) =>
+      [1, 0.75, 0.5, 0.25, 0].map((f) => offsetLabel(f * seconds * 1000, labelUnit(seconds)));
+
+    // A 600s axis used to read "-10m, -450s, -5m, -150s, now".
+    assert.deepEqual(ticks(600), ['-600s', '-450s', '-300s', '-150s', 'now']);
+    assert.deepEqual(ticks(240), ['-4m', '-3m', '-2m', '-1m', 'now']);
+    assert.deepEqual(ticks(60), ['-60s', '-45s', '-30s', '-15s', 'now']);
+  });
+
+  it('honours an explicit unit over the old per-tick guess', () => {
+    assert.equal(offsetLabel(60000, 'm'), '-1m');
+    assert.equal(offsetLabel(600000, 's'), '-600s');
   });
 });
 

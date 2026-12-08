@@ -19,6 +19,12 @@ export const DEFAULT_MAX_STACK = 6;
 export const MODES = ['all-time', 'rolling'];
 export const DEFAULT_MODE = 'all-time';
 export const DEFAULT_WINDOW_SECONDS = 60;
+// The window field's own range, kept here as the guard behind it. Below the
+// minimum a window can hold a single sample, and one point is not a line: the
+// d3 band goes blank while three.js still draws a column. Above the maximum
+// every sample lands within a pixel of the right edge and the axis is unreadable.
+export const MIN_WINDOW_SECONDS = 5;
+export const MAX_WINDOW_SECONDS = 86400;
 export const MODE_STORAGE_KEY = 'obd.mode';
 export const WINDOW_STORAGE_KEY = 'obd.windowSeconds';
 
@@ -28,11 +34,14 @@ export function clampMode(raw, fallback = DEFAULT_MODE) {
   return MODES.includes(raw) ? raw : fallback;
 }
 
-// A window is a positive number of seconds. Junk, zero and negatives fall back
-// rather than trimming the series to nothing.
+// A window is a whole number of seconds inside the range the control offers.
+// Junk, zero, negatives and anything outside that range fall back rather than
+// trimming the series to nothing or squeezing the axis onto its right edge.
 export function clampWindow(raw, fallback = DEFAULT_WINDOW_SECONDS) {
   const seconds = Number(raw);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
+  if (!Number.isFinite(seconds)) return fallback;
+  if (seconds < MIN_WINDOW_SECONDS || seconds > MAX_WINDOW_SECONDS) return fallback;
+  return seconds;
 }
 
 // The browser's localStorage, or nothing outside a browser (`node --test`).

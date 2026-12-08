@@ -261,12 +261,26 @@ export function valueAtTime(values, times, at) {
   return list[before] + ratio * (list[after] - list[before]);
 }
 
+// Which unit a rolling axis is labelled in. The ticks are the window at 100,
+// 75, 50, 25 and 0 percent, so minutes are only usable when a quarter of the
+// window is a whole number of minutes too; otherwise the axis would read
+// "-10m, -450s, -5m, -150s, now" with two units on one line. Seconds always
+// divide evenly, so they are the fallback.
+export function labelUnit(seconds) {
+  const total = Number(seconds);
+  return Number.isFinite(total) && total > 0 && total % 240 === 0 ? 'm' : 's';
+}
+
 // The label under a rolling tick: how far back it sits from the newest sample.
-// Short offsets read in seconds, long ones in whole minutes.
-export function offsetLabel(msBefore) {
+// Short offsets read in seconds, long ones in whole minutes. The caller passes
+// the unit so every tick of one axis reads alike; without one the label guesses
+// per tick, which is what a one-off label wants and an axis does not.
+export function offsetLabel(msBefore, unit = 'auto') {
   const ms = Number.isFinite(msBefore) ? Math.max(0, msBefore) : 0;
   if (ms === 0) return 'now';
   const seconds = Math.round(ms / 1000);
+  if (unit === 'm') return `-${seconds / 60}m`;
+  if (unit === 's') return `-${seconds}s`;
   if (seconds >= 120 && seconds % 60 === 0) return `-${seconds / 60}m`;
   return `-${seconds}s`;
 }

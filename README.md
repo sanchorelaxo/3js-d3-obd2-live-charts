@@ -134,7 +134,7 @@ expose the same `window.dashboard = { renderer, terrain, debug() }` hook, so a
 browser check can compare `debug().domain`, `debug().sessions`, and
 `debug().heights` across modes without knowing which renderer is up.
 
-In `d3` mode the controls are drawn as a slim horizontal toolbar so no band,
+Both renderers draw the controls as a slim horizontal toolbar, so no band,
 axis, or label ever sits underneath them.
 
 - URL param: `?render=d3` or `?render=three`.
@@ -143,6 +143,20 @@ axis, or label ever sits underneath them.
 - The HUD has a `renderer` select next to `signal` to switch modes, and its
   hint depends on the renderer (`one band per recording · signal value over
   time` in d3; orbit/scroll is three.js only).
+
+The same toolbar carries how much history to show:
+
+- `mode`: `all-time` (the whole recording, the default) or `rolling`.
+- `window`: the seconds a rolling window keeps, 5 to 86400 (default 60). The
+  field is hidden in `all-time`, and a typed value outside its range falls back
+  to the default rather than emptying the chart.
+- Persisted under `obd.mode` and `obd.windowSeconds`. Both writes are best
+  effort: the view is republished first, so a browser that refuses to store
+  (a private window, a full quota) still shows the change.
+- In `rolling`, each session is trimmed to its own last `window` seconds — no
+  shared wall clock — and the d3 axis counts back from that session's newest
+  sample. Lowering `max slices` and then changing either control keeps the
+  limit; the data layer trims after every republish.
 
 The `d3` mode is the offline/renderer-light fallback; both modes read the
 same `DataManager`, so recorded history and the live recording appear in

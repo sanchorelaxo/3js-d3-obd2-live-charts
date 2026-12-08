@@ -23,6 +23,7 @@ import {
   axisFor,
   bandLayout,
   disambiguateLabels,
+  labelUnit,
   maxFraction,
   meanColor,
   meanOf,
@@ -440,13 +441,15 @@ export class D3Visualizer {
       .attr('transform', `translate(0, ${innerH})`);
     // In a rolling window the ticks count back from each band's own newest
     // sample ("-60s" on the left, "now" on the right); otherwise they are the
-    // position through the session, as before.
+    // position through the session, as before. The unit is chosen once for the
+    // axis so no line mixes minutes and seconds.
     const seconds = this.windowSeconds;
+    const unit = labelUnit(seconds);
     xAxis.call(
       d3.axisBottom(x)
         .tickValues(X_TICKS)
         .tickFormat((t) => (Number.isFinite(seconds)
-          ? offsetLabel((1 - t) * seconds * 1000)
+          ? offsetLabel((1 - t) * seconds * 1000, unit)
           : `${Math.round(t * 100)}%`))
         .tickSize(6)
     );

@@ -14,11 +14,15 @@
 //
 // The fitted value domain (the range shared with terrain.js for height, axis
 // and color) lives in domain.js, imported directly by both renderers
-// (d3view.js and terrain.js); this module keeps only the presentation geometry,
-// density, layout and color helpers, so it never carries its own domain copy.
+// (d3view.js and terrain.js); this module keeps only the normalization, layout,
+// label and color helpers, so it never carries its own domain copy.
+//
+// Note: a few names still carry the old "ridge" wording (ridgeOpacity, the
+// .ridge-* class names). They are the same one-per-session mark and the
+// published names are pinned by tests, so they stay; read "ridge" as "band".
 
 // The front-to-back depth cue: fill opacity is ramped from near-opaque on the
-// front (newest) ridge down to translucent on the back row, so the stack reads
+// front (newest) band down to translucent on the back row, so the stack reads
 // front to back without inventing new colors.
 export const FRONT_OPACITY = 0.95;
 export const BACK_OPACITY = 0.55;
@@ -120,7 +124,7 @@ export function heightToColor(t, target = { r: 0, g: 0, b: 0 }) {
   return target;
 }
 
-// The ridge fill color: the session's mean value, normalized to the shared
+// The band fill color: the session's mean value, normalized to the shared
 // range, through heightToColor -- the same color family the three.js terrain
 // uses for that session's mean height.
 export function meanColor(values, range, target) {

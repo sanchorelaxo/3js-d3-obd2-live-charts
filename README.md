@@ -99,47 +99,54 @@ leaves alone).
 
 ## Renderer
 
-The frontend draws the same recorded sessions two ways. The default is
-`three`, the existing WebGL terrain. The alternate is `d3`, a ridgeline /
-joyplot: one filled ridge per recording session, where x is the signal value
-in its own units (RPM, km/h, %), y is a kernel density estimate over that
-session's samples, and the rows are stacked with overlap so each ridge's peak
-intrudes into the row above. The fill color comes from the session's mean
-value through the same blue-to-red ramp the terrain height uses, so a drive
-maps to the same color family in both renderers. D3 itself is vendored and
+The frontend draws the same recorded sessions two ways, and both draw the same
+thing: a time series. The default is `three`, the WebGL terrain. The alternate
+is `d3`, the same sessions as flattened SVG bands. In either mode there is one
+band per recording session, x is the position along that session's sample axis
+(0% to 100% of the recording, left to right), y is the signal value normalized
+inside that band, and the bands stack newest-at-the-bottom with no overlap, so
+the newest drive is the front/bottom band and older drives recede upward. The
+fill color comes from the session's mean value through the same blue-to-red
+ramp the terrain height uses, so a drive maps to the same color family in both
+renderers. (The d3 view used to be a KDE ridgeline/joyplot, which plotted a
+different shape for the same data — value along x, kernel density along y — and
+therefore disagreed with the terrain. It is gone.) D3 itself is vendored and
 pinned at `static/js/vendor/`, so the dashboard stays fully offline.
 
-In `d3` mode the x-axis is fitted to the data — min and max over the visible
-samples, expanded to nice ticks with about 4% padding and a minimum span so a
-single sample cannot collapse the axis — instead of the full sensor range, and
-the controls are drawn as a slim horizontal toolbar so no ridge, axis, or label
-ever sits underneath them. The sensor range is still used only as an outer
-clamp.
-
-Both renderers share that fitted domain (`static/js/domain.js`), so the same
-sessions produce the same numbers in either mode: the terrain height, the axis,
-and the fill color are all normalised over the one fitted window (clamped to the
-sensor range), never over the raw sensor range. A session's mean therefore
-lands on the same point of the blue-to-red ramp and its tallest ridge sits at
-the same height whether you are looking at the WebGL terrain or the D3 joyplot.
-`domain.js` exports `fitDomain(values, sensorRange, options)` (used by both
-renderers and by `d3project.js` for the axis) plus the low-level `niceDomain`
-and `tickStep` helpers, and the domain is recomputed in `build`, `trim`,
+Both renderers share one value normalization (`normalizeValue` in
+`static/js/d3project.js`) and one fitted domain (`static/js/domain.js`), so the
+same sessions produce the same numbers in either mode: the terrain vertex
+height, each d3 band height, the axis, and the fill color are all normalized
+over the one fitted window (min and max over the visible samples, expanded to
+nice ticks with about 4% padding and a minimum span so a single sample cannot
+collapse the axis), clamped to the sensor range as an outer bound. A session's
+mean therefore lands on the same point of the blue-to-red ramp and its tallest
+point sits at the same height whether you are looking at the WebGL terrain or
+the D3 bands. `domain.js` exports `fitDomain(values, sensorRange, options)`
+(used by both renderers) plus the low-level `niceDomain` and `tickStep`
+helpers; `d3project.js` exports `bandLayout(count, height)` (the even,
+non-overlapping band slots, slot 0 at the bottom) and
+`maxFraction(pointLists, domain)` (the largest normalized value, the number
+`debug().heights` reports). The domain is recomputed in `build`, `trim`,
 `setRange`, and whenever a live slice grows — it is closed over the visible
 sample values, not carried as a second copy of the data. Both renderers also
 expose the same `window.dashboard = { renderer, terrain, debug() }` hook, so a
 browser check can compare `debug().domain`, `debug().sessions`, and
 `debug().heights` across modes without knowing which renderer is up.
 
+In `d3` mode the controls are drawn as a slim horizontal toolbar so no band,
+axis, or label ever sits underneath them.
+
 - URL param: `?render=d3` or `?render=three`.
 - Persisted in `localStorage` under the key `obd.render` (default `three`,
   so existing links and the e2e hook are unchanged).
 - The HUD has a `renderer` select next to `signal` to switch modes, and its
-  hint depends on the renderer (orbit/scroll is three.js only).
+  hint depends on the renderer (`one band per recording · signal value over
+  time` in d3; orbit/scroll is three.js only).
 
 The `d3` mode is the offline/renderer-light fallback; both modes read the
 same `DataManager`, so recorded history and the live recording appear in
-either. In `d3` mode the open recording's ridge is recomputed from its
+either. In `d3` mode the open recording's band is recomputed from its
 accumulating samples on each update, so its shape and color visibly change
 while a drive runs.
 

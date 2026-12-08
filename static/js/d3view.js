@@ -334,8 +334,10 @@ export class D3Visualizer {
     const rows = sortNewestFirst([...this.slices.values()]);
     const bands = bandLayout(rows.length || 1, area);
 
-    // x is the position along the sample axis, [0, 1] -> the full width,
-    // exactly the stretch three.js applies with sampleValue(column, columns).
+    // x is the position along the sample axis, [0, 1] -> the full width. In
+    // all-time mode this is the stretch of sample indexes, which is what
+    // three.js does too; in a rolling window both views place a sample by its
+    // timestamp on the shared window axis instead (see docs/specs).
     const x = d3.scaleLinear().domain([0, 1]).range([0, innerW]);
     const domainKey = `${domain.min}:${domain.max}`;
 

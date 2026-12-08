@@ -34,6 +34,7 @@ import {
   timeFraction,
   trimToWindow,
   valueAtTime,
+  valueSpan,
   windowStart,
   xPosition,
 } from '../static/js/d3project.js';
@@ -595,5 +596,37 @@ describe('valueAtTime (the sample a moment sits at)', () => {
     assert.equal(valueAtTime([], [], 1000), null);
     assert.equal(valueAtTime([null, null], [1000, 2000], 1000), null);
     assert.equal(valueAtTime([10], [null], 1000), null);
+  });
+});
+
+describe('valueSpan (the stretch of time a ribbon may cover)', () => {
+  const times = [1000, 2000, 3000, 4000];
+
+  it('runs from the first to the last moment that has a value', () => {
+    assert.deepEqual(valueSpan([10, 20, 30, 40], times), { first: 1000, last: 4000 });
+  });
+
+  it('ignores a leading and trailing run of gaps', () => {
+    // d3 draws no line where the values are null, so the stretch before the
+    // first real sample is blank. A ribbon that ran to the band edge there
+    // would be the one place the two renderers disagreed.
+    assert.deepEqual(valueSpan([null, 20, 30, null], times), { first: 2000, last: 3000 });
+    assert.deepEqual(valueSpan([null, null, null, 40], times), { first: 4000, last: 4000 });
+  });
+
+  it('keeps a gap in the middle of the span', () => {
+    assert.deepEqual(valueSpan([10, null, 30, 40], times), { first: 1000, last: 4000 });
+  });
+
+  it('is a single moment for a single sample', () => {
+    assert.deepEqual(valueSpan([10], [1000]), { first: 1000, last: 1000 });
+  });
+
+  it('has no span when there is nothing to draw or nothing to place it on', () => {
+    assert.equal(valueSpan([], []), null);
+    assert.equal(valueSpan([null, null], [1000, 2000]), null);
+    assert.deepEqual(valueSpan([10, 20], [1000, null]), { first: 1000, last: 1000 });
+    assert.equal(valueSpan([10], []), null);
+    assert.equal(valueSpan(undefined, times), null);
   });
 });

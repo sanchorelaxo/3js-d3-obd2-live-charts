@@ -271,6 +271,28 @@ export function labelUnit(seconds) {
   return Number.isFinite(total) && total > 0 && total % 240 === 0 ? 'm' : 's';
 }
 
+// The stretch of time a ribbon may cover: the first and last moment that
+// actually has a value. A leading or trailing run of nulls contributes nothing,
+// because d3 draws no line there -- if the band stretched to the gap edge it
+// would hold the nearest value flat across a stretch the other renderer leaves
+// blank, the one place a rolling window's two views would disagree. Gaps in the
+// middle stay inside the span; both renderers bridge those.
+export function valueSpan(values, times) {
+  if (!Array.isArray(values) || !Array.isArray(times)) return null;
+  const count = Math.min(values.length, times.length);
+  let first = Infinity;
+  let last = -Infinity;
+  for (let i = 0; i < count; i += 1) {
+    const at = times[i];
+    const value = values[i];
+    if (typeof at !== 'number' || !Number.isFinite(at)) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    if (at < first) first = at;
+    if (at > last) last = at;
+  }
+  return first <= last ? { first, last } : null;
+}
+
 // The label under a rolling tick: how far back it sits from the newest sample.
 // Short offsets read in seconds, long ones in whole minutes. The caller passes
 // the unit so every tick of one axis reads alike; without one the label guesses

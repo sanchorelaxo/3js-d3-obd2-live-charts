@@ -103,12 +103,15 @@ renderers read the same trimmed data and cannot diverge.
 
 ### 3. Renderers
 
-Both renderers stop assuming "X = sample index over the full array". Instead
-they receive series that are already trimmed to the window, and they index X by
-the *windowed* length. Because trimming is per-session and aligned at each
-session's latest sample, a rolling 60s window maps identically onto the d3 SVG
-x-axis and the three.js terrain width: in rolling mode the right edge is "now",
-the left edge is "now minus 60s", for every session.
+Both renderers stop assuming "X = sample index over the full array" in a rolling
+window. They receive series that are already trimmed to the window, and they
+place each sample by its timestamp on the window axis rather than by its index:
+in rolling mode the right edge is "now", the left edge is "now minus the
+window", for every session, with a session holding less than a full window
+occupying only its own fraction of the band.
+
+In all-time mode both keep the old index-based stretch, so nothing changes where
+there is no window to place things on.
 
 - d3: `D3Visualizer._refresh()` (and its empty/axis paths) uses the windowed
   series. No new scale is needed; the x-axis already spans the plotted data.
@@ -121,7 +124,13 @@ the left edge is "now minus 60s", for every session.
   d3 line covered a fraction). `setWindow(seconds)` gives the renderer the axis
   (`null` in all-time mode, where the whole session is the axis) and
   `timeFraction(at, axis)` / `valueAtTime(values, times, at)` in `d3project.js`
-  do the placement and the resampling, so `node --test` covers both.
+  do the placement and the resampling, so `node --test` covers both. The span
+  the columns spread over comes from `valueSpan(values, times)`: the first and
+  last moment that actually holds a value. A leading or trailing run of gaps is
+  therefore left blank, as d3 leaves it, instead of the ribbon stretching to the
+  band edge and holding the nearest value flat across a stretch the other
+  renderer never draws. Gaps in the middle stay inside the span, where both
+  renderers bridge them.
 
 The "scroll left" appearance falls out of re-rendering as new samples arrive:
 the window advances, the oldest sample leaves the left edge, the newest enters

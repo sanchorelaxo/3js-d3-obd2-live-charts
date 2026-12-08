@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { fitDomain } from './domain.js';
-import { axisFor, hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst, timeFraction, valueAtTime } from './d3project.js';
+import { axisFor, hasData, meanColor, meanOf, normalizeValue, rgbString, sortNewestFirst, timeFraction, valueAtTime, valueSpan } from './d3project.js';
 
 const BAND_DEPTH = 12;
 const BAND_GAP = 9;
@@ -255,16 +255,14 @@ export class TerrainVisualizer {
     // same span the d3 view's line spans, instead of being stretched across the
     // whole width. Without a window the columns stay evenly spread sample
     // indexes, exactly as before.
+    // The span is measured over the samples that actually have a value, so a
+    // leading or trailing run of gaps is left blank, as d3 leaves it, rather
+    // than painted flat by holding the nearest value to the band edge.
     const axis = this.windowSeconds ? axisFor(slice.times, this.windowSeconds) : null;
     const halfWidth = this.width / 2;
-    let firstAt = Infinity;
-    let lastAt = -Infinity;
-    for (const at of slice.times) {
-      if (typeof at !== 'number' || !Number.isFinite(at)) continue;
-      if (at < firstAt) firstAt = at;
-      if (at > lastAt) lastAt = at;
-    }
-    const spread = axis && lastAt > firstAt;
+    const span = axis ? valueSpan(slice.values, slice.times) : null;
+    const spread = Boolean(span && span.last > span.first);
+    const anchor = span ? span.last : (axis ? axis.end : 0);
     const rgb = { r: 0, g: 0, b: 0 };
 
     for (let index = 0; index < position.count; index += 1) {
@@ -273,12 +271,12 @@ export class TerrainVisualizer {
       let raw;
       let where = fraction;
       if (axis) {
-        // Spread the columns over the session's own [first, last] sample time,
-        // then place each where that moment sits on the band. A session with a
-        // single sample (or none with a usable timestamp) has no span to spread
-        // over, so its columns stack at its newest moment and the ribbon is the
-        // point the session actually is.
-        const at = spread ? firstAt + fraction * (lastAt - firstAt) : lastAt;
+        // Spread the columns over the session's own span of *valued* time, then
+        // place each where that moment sits on the band. A session with a single
+        // sample (or none with a usable timestamp) has no span to spread over,
+        // so its columns stack at its newest moment and the ribbon is the point
+        // the session actually is.
+        const at = spread ? span.first + fraction * (span.last - span.first) : anchor;
         where = timeFraction(at, axis);
         raw = valueAtTime(slice.values, slice.times, at);
       } else {

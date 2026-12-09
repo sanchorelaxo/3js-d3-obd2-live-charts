@@ -110,6 +110,28 @@ env -u PYTHONPATH uv run python scripts/e2e.py
 It deletes the recording it created (unless one was already open, which it
 leaves alone).
 
+## Start / stop
+
+`start.sh` and `shutdown.sh` bring the whole stack up and down in one step:
+Mongo, the OBD link, uvicorn, and the dashboard page in your browser.
+
+```bash
+./start.sh              # real car (OBDLink MX+ at the MAC inside the script)
+./shutdown.sh           # stop the server and Mongo
+
+OBD_FEED=1 ./start.sh            # no car: synthetic waveform
+OBD_MAC= ./start.sh              # no car, no link: history only
+OBD_MAC=AA:BB:CC:DD:EE:FF ./start.sh          # a different dongle
+OBD_NO_BROWSER=1 ./start.sh      # start but do not open a browser
+OBD_KEEP_MONGO=1 ./shutdown.sh   # stop the server, leave Mongo up
+```
+
+The server opens the Bluetooth link itself (so there is no separate BT step),
+and the scripts clear this shell's `PYTHONPATH` for you. They are idempotent:
+`start.sh` against an already-running server just reopens the page, and
+`shutdown.sh` is safe to run twice. Runtime state (pid + log) lives in `run/`,
+which is gitignored.
+
 ## Renderer
 
 The frontend draws the same recorded sessions two ways, and both draw the same

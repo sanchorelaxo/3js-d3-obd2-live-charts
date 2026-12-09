@@ -245,9 +245,15 @@ export class DataManager {
     if (frame.type !== 'sample') return;
 
     // A sample with no session_id is live data with nothing recording it.
-    // There is no slice to grow, so it is deliberately not drawn.
+    // There is no slice to grow, so it is deliberately not drawn. But it is
+    // also the only cue the stream gives when the server closes a recording
+    // this tab did not stop itself (the API, another tab): clear the live
+    // claim so the UI does not keep saying "recording" over a frozen line.
     const id = frame.session_id;
-    if (!id) return;
+    if (!id) {
+      if (this.recordingId !== null) this.setRecording(null);
+      return;
+    }
 
     if (!this.series.has(id)) {
       // A session first heard about on a sample frame -- the page was opened

@@ -367,6 +367,24 @@ describe('DataManager live frames', () => {
     assert.deepEqual(scheduled, []);
   });
 
+  it('clears a recording the server closed under it, rather than going stale', () => {
+    // The server can end a recording without this tab's stop button: the API
+    // (an automation, another tab). When it does, the sample frames keep
+    // flowing but now carry no session id. A frozen line is right -- the
+    // session is finished -- but a UI that keeps saying "recording" is not.
+    // The only live cue the stream gives is the missing session id, so it must
+    // also clear this manager's claim that a recording is open.
+    const { manager, statuses } = makeManager();
+    manager.setRecording('live');
+    manager.handleFrame({ type: 'sample', session_id: 'live', ts: 't0', rpm: 700 });
+
+    manager.handleFrame({ type: 'sample', session_id: null, ts: 't1', rpm: 800 });
+
+    assert.equal(manager.recordingId, null);
+    assert.deepEqual(manager.valuesFor('live'), [700], 'the finished session keeps its samples');
+    assert.deepEqual(statuses, ['recording', 'idle']);
+  });
+
   it('does not redraw twice for the same batch', () => {
     const { manager, terrain, scheduled } = makeManager();
     manager.setRecording('live');
